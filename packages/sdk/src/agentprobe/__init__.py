@@ -13,11 +13,19 @@ from agentprobe.cassette import (
     Interaction,
     UnsupportedSchemaVersionError,
 )
+from agentprobe.client import AgentProbeClient
 from agentprobe.config import AgentProbeConfig
 from agentprobe.context import (
     copy_context_to_thread,
     get_current_run,
     get_current_span,
+)
+from agentprobe.expect import (
+    AgentAssertionError,
+    AssertionFailure,
+    Expectation,
+    expect,
+    match,
 )
 from agentprobe.models import (
     ErrorDetails,
@@ -31,11 +39,14 @@ from agentprobe.models import (
 from agentprobe.replay import (
     Divergence,
     Live,
+    LLMCall,
     Mock,
     ReplayMismatchError,
     ReplayPolicy,
     ReplayResult,
     ReplaySession,
+    StepView,
+    ToolCall,
     Trace,
     areplay,
     replay,
@@ -197,12 +208,17 @@ def shutdown() -> None:
 
 
 __all__ = [
+    "AgentAssertionError",
+    "AgentProbeClient",
+    "AssertionFailure",
     "Cassette",
     "Divergence",
     "ErrorDetails",
+    "Expectation",
     "FingerprintNormalizer",
     "IngestBatch",
     "Interaction",
+    "LLMCall",
     "Live",
     "Mock",
     "ReplayMismatchError",
@@ -215,17 +231,21 @@ __all__ = [
     "Span",
     "SpanContextManager",
     "SpanType",
+    "StepView",
+    "ToolCall",
     "Trace",
     "Tracer",
     "UnsupportedSchemaVersionError",
     "areplay",
     "capture",
     "copy_context_to_thread",
+    "expect",
     "flush",
     "get_current_run",
     "get_current_span",
     "get_tracer",
     "init",
+    "match",
     "replay",
     "shutdown",
     "span",

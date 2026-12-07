@@ -217,3 +217,137 @@ class CassetteListResponse(BaseModel):
     cassettes: list[CassetteSummaryResponse]
     total: int
     next_cursor: str | None = None
+
+
+class AssertionRecordSchema(BaseModel):
+    """Structured behavioral assertion result attached to a test result."""
+
+    name: str
+    passed: bool
+    message: str = ""
+    step_indices: list[int] = Field(default_factory=list)
+
+
+class SuiteRunCreateRequest(BaseModel):
+    """Payload to start a new behavioral suite run."""
+
+    project: str = "default"
+    name: str = "pytest"
+    git_sha: str | None = None
+    branch: str | None = None
+    ci_url: str | None = None
+    mode: str = "replay"
+
+
+class SuiteRunFinalizeRequest(BaseModel):
+    """Optional overrides when finalizing a suite run (totals are recomputed server-side)."""
+
+    status: str | None = None
+    ended_at: datetime | None = None
+
+
+class SuiteResultItem(BaseModel):
+    """Single test case result submitted inside a suite results batch."""
+
+    test_name: str
+    node_id: str
+    status: str  # passed | failed | skipped | error
+    duration_ms: float = 0.0
+    assertions: list[AssertionRecordSchema] = Field(default_factory=list)
+    divergences: list[dict[str, Any]] = Field(default_factory=list)
+    failure_message: str | None = None
+    run_id: uuid.UUID | None = None
+    cassette_id: uuid.UUID | None = None
+
+
+class SuiteResultsBatchRequest(BaseModel):
+    """Batch upload of test case results for a suite run."""
+
+    results: list[SuiteResultItem] = Field(default_factory=list)
+
+
+class SuiteResultsBatchResponse(BaseModel):
+    """Confirmation of accepted/upserted test results."""
+
+    accepted: int
+
+
+class TestResultResponse(BaseModel):
+    """Persisted test result payload returned in suite details."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    suite_run_id: uuid.UUID
+    run_id: uuid.UUID | None = None
+    test_name: str
+    node_id: str
+    status: str
+    duration_ms: float
+    assertions: list[dict[str, Any]] = Field(default_factory=list)
+    divergences: list[dict[str, Any]] = Field(default_factory=list)
+    failure_message: str | None = None
+    cassette_id: uuid.UUID | None = None
+    created_at: datetime
+
+
+class SuiteRunResponse(BaseModel):
+    """Summary metadata and aggregated metrics for a suite run."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    project_id: uuid.UUID
+    project_name: str
+    name: str
+    git_sha: str | None = None
+    branch: str | None = None
+    ci_url: str | None = None
+    mode: str
+    started_at: datetime
+    ended_at: datetime | None = None
+    status: str
+    total_tests: int
+    passed: int
+    failed: int
+    skipped: int
+    total_cost: float
+    total_tokens: int
+    created_at: datetime
+
+
+class SuiteRunDetailResponse(SuiteRunResponse):
+    """Suite run summary bundled with individual test case results."""
+
+    results: list[TestResultResponse] = Field(default_factory=list)
+
+
+class SuiteRunListResponse(BaseModel):
+    """Cursor-paginated suite runs response."""
+
+    suite_runs: list[SuiteRunResponse]
+    next_cursor: str | None = None
+    has_more: bool = False
+
+
+class TestHistoryEntry(BaseModel):
+    """Historical execution record for a specific named test across suite runs."""
+
+    suite_run_id: uuid.UUID
+    run_id: uuid.UUID | None = None
+    project_name: str
+    branch: str | None = None
+    git_sha: str | None = None
+    mode: str
+    status: str
+    duration_ms: float
+    cost: float = 0.0
+    total_tokens: int = 0
+    started_at: datetime
+
+
+class TestHistoryResponse(BaseModel):
+    """Pass/fail and cost history over time for a test name."""
+
+    test_name: str
+    entries: list[TestHistoryEntry] = Field(default_factory=list)

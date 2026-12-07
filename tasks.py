@@ -9,6 +9,7 @@ Usage:
     python tasks.py migrate      Run Alembic database migrations
     python tasks.py demo         Run customer support demo agent against API
     python tasks.py replay-demo  Run cassette replay regression demo
+    python tasks.py test-demo    Run behavioral pytest suite for the demo agent
 """
 
 from __future__ import annotations
@@ -87,14 +88,20 @@ def task_test() -> int:
     }
     print("=== Running SDK Tests ===")
     sdk_code = run_cmd([
-        "python", "-m", "pytest",
+        "python", "-m", "coverage", "run",
+        "--source=packages/sdk/src/agentprobe",
+        "-m", "pytest",
         "-p", "asyncio",
-        "-p", "pytest_cov",
+        "-p", "xdist",
+        "-p", "agentprobe.pytest_plugin.plugin",
+        "-o", "addopts=",
         "packages/sdk/tests",
-        "--cov=agentprobe", "--cov-report=term-missing"
     ], env=test_env)
     if sdk_code != 0:
         return sdk_code
+    cov_code = run_cmd(["python", "-m", "coverage", "report", "-m", "--fail-under=90"])
+    if cov_code != 0:
+        return cov_code
 
     print("\n=== Running API Tests ===")
     api_dir = ROOT_DIR / "services" / "api"
@@ -103,7 +110,7 @@ def task_test() -> int:
         "-p", "asyncio",
         "-p", "pytest_cov",
         "tests",
-        "--cov=app", "--cov-report=term-missing"
+        "--cov=app", "--cov-report=term-missing", "--cov-fail-under=90"
     ], cwd=api_dir, env=test_env)
     return api_code
 
@@ -156,17 +163,46 @@ def task_replay_demo() -> int:
     return run_cmd(["python", "examples/demo_agent/replay_demo.py"])
 
 
+def task_test_demo(variant: str = "v1", extra_args: list[str] | None = None) -> int:
+    """Run the behavioral pytest suite for the customer support demo agent."""
+    demo_env = {
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        "AGENTPROBE_DEMO_VARIANT": variant,
+    }
+    cmd = [
+        "python",
+        "-m",
+        "pytest",
+        "-p",
+        "agentprobe.pytest_plugin.plugin",
+        "examples/demo_agent/tests/test_support_agent.py",
+        "-v",
+    ]
+    if extra_args:
+        cmd.extend(extra_args)
+    return run_cmd(cmd, env=demo_env)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="AgentProbe cross-platform task automation (stdlib only)."
     )
     parser.add_argument(
         "task",
-        choices=["up", "down", "test", "lint", "migrate", "demo", "replay-demo"],
+        choices=["up", "down", "test", "lint", "migrate", "demo", "replay-demo", "test-demo"],
         help="Task to execute",
     )
+    parser.add_argument(
+        "--variant",
+        choices=["v1", "v2"],
+        default="v1",
+        help="Demo MockLLM variant (used with test-demo; default: v1)",
+    )
 
-    args = parser.parse_args()
+    args, unknown = parser.parse_known_args()
+    if args.task == "test-demo":
+        sys.exit(task_test_demo(variant=args.variant, extra_args=unknown))
+
     tasks_map = {
         "up": task_up,
         "down": task_down,

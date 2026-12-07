@@ -25,11 +25,15 @@ dependencies = [
 [project.scripts]
 agentprobe = "agentprobe.cli:main"
 
+[project.entry-points."pytest11"]
+agentprobe = "agentprobe.pytest_plugin.plugin"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=7.4.0",
     "pytest-asyncio>=0.21.0",
     "pytest-cov>=4.1.0",
+    "pytest-xdist>=3.5.0",
     "ruff==0.17.5",
     "mypy>=1.6.0",
 ]

@@ -1,0 +1,303 @@
+{
+  "schema_version": "1.0",
+  "id": "48b1b8f1-d06b-4075-be0c-15457044663d",
+  "name": "order_status",
+  "created_at": "2026-12-07T19:17:44.435520Z",
+  "source_run_id": "c749f51a-5c77-48cc-9598-4b9eb22c085a",
+  "agent_name": "customer_support_agent",
+  "agent_version": "1.0",
+  "agent_input": {
+    "args": [
+      "Where is my order ORD-99241 and when will it arrive?"
+    ],
+    "kwargs": {}
+  },
+  "agent_output": "Your order ORD-99241 (Ergonomic Mechanical Keyboard, Wrist Rest) is currently In Transit via FedEx Express (Tracking #982341829) and is scheduled to arrive tomorrow by 5:00 PM.",
+  "seed": null,
+  "metadata": {},
+  "interactions": [
+    {
+      "index": 0,
+      "kind": "llm",
+      "name": "generate_completion",
+      "request": {
+        "args": [
+          "<LLMClient>",
+          [
+            {
+              "role": "system",
+              "content": "You are a polite, helpful customer service agent."
+            },
+            {
+              "role": "user",
+              "content": "Where is my order ORD-99241 and when will it arrive?"
+            }
+          ],
+          [
+            {
+              "type": "function",
+              "function": {
+                "name": "search_docs",
+                "description": "Search documentation and policies",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "query": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "query"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "get_order_status",
+                "description": "Look up order information and shipping details",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "order_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "order_id"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "send_email",
+                "description": "Send confirmation or notification email to a customer",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "subject": {
+                      "type": "string"
+                    },
+                    "body": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "recipient",
+                    "subject",
+                    "body"
+                  ]
+                }
+              }
+            }
+          ]
+        ],
+        "kwargs": {}
+      },
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "name": "get_order_status",
+            "arguments": {
+              "order_id": "ORD-99241"
+            }
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 180,
+          "completion_tokens": 30,
+          "total_tokens": 210,
+          "cost": 0.0008
+        }
+      },
+      "error": null,
+      "request_fingerprint": "4789b5d63829ed840f0fe686aa90742d941c5af57ad47b0e8d46bf843e53608e",
+      "recorded_duration_ms": 73.03289975970984,
+      "parent_index": null,
+      "redacted": false,
+      "metadata": {
+        "model": "unknown_model",
+        "usage": {
+          "prompt_tokens": 180,
+          "completion_tokens": 30,
+          "total_tokens": 210,
+          "cost": 0.0008
+        }
+      }
+    },
+    {
+      "index": 1,
+      "kind": "tool",
+      "name": "get_order_status",
+      "request": {
+        "args": [],
+        "kwargs": {
+          "order_id": "ORD-99241"
+        }
+      },
+      "response": {
+        "found": true,
+        "order": {
+          "order_id": "ORD-99241",
+          "customer": "Sarah Jenkins",
+          "email": "sarah.j@example.com",
+          "status": "In Transit",
+          "items": [
+            "Ergonomic Mechanical Keyboard",
+            "Wrist Rest"
+          ],
+          "estimated_arrival": "Tomorrow by 5:00 PM",
+          "carrier": "FedEx Express (Tracking #982341829)"
+        }
+      },
+      "error": null,
+      "request_fingerprint": "f28a7333449956574c7d7220fc9e18b2106dc17771fc7d15d01a1f2b4542a1ef",
+      "recorded_duration_ms": 54.777299985289574,
+      "parent_index": null,
+      "redacted": false,
+      "metadata": {
+        "tool_args": {
+          "args": [],
+          "kwargs": {
+            "order_id": "ORD-99241"
+          }
+        }
+      }
+    },
+    {
+      "index": 2,
+      "kind": "llm",
+      "name": "generate_completion",
+      "request": {
+        "args": [
+          "<LLMClient>",
+          [
+            {
+              "role": "system",
+              "content": "You are a polite, helpful customer service agent."
+            },
+            {
+              "role": "user",
+              "content": "Where is my order ORD-99241 and when will it arrive?"
+            },
+            {
+              "role": "tool",
+              "name": "get_order_status",
+              "content": {
+                "found": true,
+                "order": {
+                  "order_id": "ORD-99241",
+                  "customer": "Sarah Jenkins",
+                  "email": "sarah.j@example.com",
+                  "status": "In Transit",
+                  "items": [
+                    "Ergonomic Mechanical Keyboard",
+                    "Wrist Rest"
+                  ],
+                  "estimated_arrival": "Tomorrow by 5:00 PM",
+                  "carrier": "FedEx Express (Tracking #982341829)"
+                }
+              }
+            }
+          ],
+          [
+            {
+              "type": "function",
+              "function": {
+                "name": "search_docs",
+                "description": "Search documentation and policies",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "query": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "query"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "get_order_status",
+                "description": "Look up order information and shipping details",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "order_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "order_id"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "send_email",
+                "description": "Send confirmation or notification email to a customer",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "subject": {
+                      "type": "string"
+                    },
+                    "body": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "recipient",
+                    "subject",
+                    "body"
+                  ]
+                }
+              }
+            }
+          ]
+        ],
+        "kwargs": {}
+      },
+      "response": {
+        "content": "Your order ORD-99241 (Ergonomic Mechanical Keyboard, Wrist Rest) is currently In Transit via FedEx Express (Tracking #982341829) and is scheduled to arrive tomorrow by 5:00 PM.",
+        "tool_calls": [],
+        "usage": {
+          "prompt_tokens": 240,
+          "completion_tokens": 65,
+          "total_tokens": 305,
+          "cost": 0.0012
+        }
+      },
+      "error": null,
+      "request_fingerprint": "364ddd89d2f502f4cb1653d42d037bc910737b5581f2ccfaf6fe540405a51390",
+      "recorded_duration_ms": 20.6538001075387,
+      "parent_index": null,
+      "redacted": false,
+      "metadata": {
+        "model": "unknown_model",
+        "usage": {
+          "prompt_tokens": 240,
+          "completion_tokens": 65,
+          "total_tokens": 305,
+          "cost": 0.0012
+        }
+      }
+    }
+  ]
+}

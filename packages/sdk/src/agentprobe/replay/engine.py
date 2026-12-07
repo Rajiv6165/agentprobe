@@ -125,7 +125,7 @@ def replay(
         reset_current_replay_session(token)
 
     unconsumed = session.matcher.get_unconsumed()
-    trace_obj = Trace(collector.spans)
+    trace_obj = Trace(collector.spans, output=output, run=replay_run)
 
     return ReplayResult(
         output=output,
@@ -212,7 +212,7 @@ async def areplay(
         reset_current_replay_session(token)
 
     unconsumed = session.matcher.get_unconsumed()
-    trace_obj = Trace(collector.spans)
+    trace_obj = Trace(collector.spans, output=output, run=replay_run)
 
     return ReplayResult(
         output=output,

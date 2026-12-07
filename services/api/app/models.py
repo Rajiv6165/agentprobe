@@ -13,6 +13,8 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -204,3 +206,106 @@ class Span(Base):
         cascade="all, delete-orphan",
         order_by="asc(Span.started_at)",
     )
+
+
+class SuiteRun(Base):
+    """A pytest behavioral verification suite run across one or more agent tests."""
+
+    __tablename__ = "suite_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    git_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    branch: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    ci_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    mode: Mapped[str] = mapped_column(
+        String(32), default="replay", server_default="replay", nullable=False
+    )
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(32), default="running", server_default="running", nullable=False
+    )
+    total_tests: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    passed: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    failed: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    skipped: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    total_cost: Mapped[float] = mapped_column(
+        Float, default=0.0, server_default="0.0", nullable=False
+    )
+    total_tokens: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_suite_runs_project_started", "project_id", "started_at"),
+        Index("ix_suite_runs_branch", "branch"),
+        Index("ix_suite_runs_status", "status"),
+    )
+
+    project: Mapped[Project] = relationship("Project")
+    results: Mapped[list[TestResult]] = relationship(
+        "TestResult",
+        back_populates="suite_run",
+        cascade="all, delete-orphan",
+        order_by="asc(TestResult.created_at)",
+    )
+
+
+class TestResult(Base):
+    """Individual pytest case outcome, assertions, divergences, and cassette linkage."""
+
+    __tablename__ = "test_results"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    suite_run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("suite_runs.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("runs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    test_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    node_id: Mapped[str] = mapped_column(String(512), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    duration_ms: Mapped[float] = mapped_column(
+        Float, default=0.0, server_default="0.0", nullable=False
+    )
+    assertions: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, default=list, server_default="[]", nullable=False
+    )
+    divergences: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, default=list, server_default="[]", nullable=False
+    )
+    failure_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cassette_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("cassettes.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_test_results_suite_run_id", "suite_run_id"),
+        Index("ix_test_results_test_name", "test_name"),
+        UniqueConstraint("suite_run_id", "node_id", name="uq_test_results_suite_node"),
+    )
+
+    suite_run: Mapped[SuiteRun] = relationship("SuiteRun", back_populates="results")
+    run: Mapped[Run | None] = relationship("Run", foreign_keys=[run_id])
+    cassette: Mapped[Cassette | None] = relationship("Cassette", foreign_keys=[cassette_id])

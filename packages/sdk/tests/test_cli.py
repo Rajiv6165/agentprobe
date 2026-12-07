@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +12,19 @@ import pytest
 
 from agentprobe.cassette.fingerprint import compute_fingerprint
 from agentprobe.cassette.models import Cassette, Interaction
+
+SDK_SRC = str(Path(__file__).resolve().parent.parent / "src")
+
+
+def _subprocess_env(extra_path: Path | None = None) -> dict[str, str]:
+    env = os.environ.copy()
+    paths = [SDK_SRC]
+    if extra_path is not None:
+        paths.insert(0, str(extra_path))
+    if env.get("PYTHONPATH"):
+        paths.append(env["PYTHONPATH"])
+    env["PYTHONPATH"] = os.pathsep.join(paths)
+    return env
 
 
 def _make_dummy_cassette(file_path: Path) -> Cassette:
@@ -53,7 +67,7 @@ def test_cli_inspect(tmp_path: Path) -> None:
     _make_dummy_cassette(cas_file)
 
     cmd = [sys.executable, "-m", "agentprobe.cli", "cassette", "inspect", str(cas_file)]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, env=_subprocess_env(), capture_output=True, text=True)
     assert res.returncode == 0
     assert "Cassette Details:" in res.stdout
     assert "cli_agent" in res.stdout
@@ -70,7 +84,7 @@ def test_cli_inspect_missing_file() -> None:
         "inspect",
         "nonexistent.cassette.json",
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, env=_subprocess_env(), capture_output=True, text=True)
     assert res.returncode == 2
     assert "error:" in res.stderr
 
@@ -167,7 +181,9 @@ def run_cli_agent(arg: str) -> str:
         "--policy",
         "all_recorded",
     ]
-    res = subprocess.run(cmd, cwd=str(tmp_path), capture_output=True, text=True)
+    res = subprocess.run(
+        cmd, cwd=str(tmp_path), env=_subprocess_env(tmp_path), capture_output=True, text=True
+    )
     assert res.returncode == 0
     assert "SUCCESS" in res.stdout
     assert "Matched Steps:" in res.stdout
@@ -222,7 +238,9 @@ def run_divergent_agent(arg: str) -> str:
         "--on-miss",
         "error",
     ]
-    res = subprocess.run(cmd, cwd=str(tmp_path), capture_output=True, text=True)
+    res = subprocess.run(
+        cmd, cwd=str(tmp_path), env=_subprocess_env(tmp_path), capture_output=True, text=True
+    )
     # Exit code 1 for divergence!
     assert res.returncode == 1
     assert "Divergence Report:" in res.stdout
@@ -230,11 +248,16 @@ def run_divergent_agent(arg: str) -> str:
 
 
 def test_cli_usage_error() -> None:
-    # Target missing colon
+    # Target missing colon -> exit 2
     cmd = [sys.executable, "-m", "agentprobe.cli", "replay", "invalid_target", "-c", "dummy.json"]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, env=_subprocess_env(), capture_output=True, text=True)
     assert res.returncode == 2
     assert "error:" in res.stderr
+
+    # Missing required --cassette flag -> argparse exits with code 2
+    cmd_missing_flag = [sys.executable, "-m", "agentprobe.cli", "replay", "mod:fn"]
+    res2 = subprocess.run(cmd_missing_flag, env=_subprocess_env(), capture_output=True, text=True)
+    assert res2.returncode == 2
 
 
 def test_cli_in_process_pull(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

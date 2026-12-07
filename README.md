@@ -2,35 +2,52 @@
 
 > **"Selenium for AI Agents"** — Deterministic testing, tracing, cassette recording, and regression detection framework for autonomous LLM agents.
 
-*Status: **Phase 2 of 8: Cassette Recording & Deterministic Replay (Work in progress)***
+*Status: **Phase 3 of 8: Behavioral Assertions & Pytest Plugin (Work in progress)***
 
 ---
 
 ## What is AgentProbe?
 
-AgentProbe instruments autonomous AI agents to record every step, tool invocation, and LLM reasoning call in production and testing environments.
+AgentProbe instruments autonomous AI agents to record every step, tool invocation, and LLM reasoning call, replay them deterministically, and assert on agent **behavior** inside ordinary `pytest` suites.
 
-- **Deterministic Recording**: Capture agent executions to portable, self-contained `.cassette.json` files.
-- **Deterministic Replay**: Replay agents against recorded cassettes with frozen tool and model responses, or run models live against recorded backend databases (`llm_live_tools_recorded`).
-- **Instant Divergence Detection**: Precision structural diffs and nearest neighbor suggestions when an agent behaves differently or calls tools out of order.
-- **Fail-Safe & Non-Blocking**: Monotonic latency tracking, cross-batch idempotent ingestion, and background exporters that never degrade live agent execution.
-- **Query & Hierarchy Engine**: Scalable PostgreSQL backend exposing runs, spans, and cassettes via REST API and CLI.
+- **Behavioral Assertions (`ap.expect`)**: Verify tool calls, ordering invariants (`never_called_before`), deep argument matching (`ap.match.*`), step/token/cost budgets, JSON schemas, and baseline diffs with highlighted trace tables on failure.
+- **Pytest Plugin (`pytest11`)**: `probe` and VCR-style `agent_cassette` fixtures, `@pytest.mark.agentprobe(budget=...)`, CI-safe `none` record mode, `pytest-xdist` parallel safety, and terminal/JSON/API suite reporting.
+- **Deterministic Recording & Replay**: Capture `.cassette.json` files and replay with all interactions frozen or run models live against recorded tools (`llm_live_tools_recorded`).
+- **Fail-Safe & Queryable Backend**: Monotonic latency tracking, cross-batch idempotent ingestion, and PostgreSQL REST API tracking runs, cassettes, and suite history.
 
 ---
 
-## Quickstart
+## Quickstart: Write a Behavioral Agent Test
 
-Run the complete stack with standard Python tools or Make:
+```python
+import pytest
+import agentprobe as ap
+
+@pytest.mark.agentprobe(cassette="damaged_order", policy="llm_live", budget={"max_cost": 0.01})
+def test_damaged_order_verifies_before_email(agent_cassette):
+    trace = agent_cassette(run_support_agent, "Order ORD-88123 is damaged. Send replacement?")
+    (
+        ap.expect(trace)
+        .called("get_order_status", times=1)
+        .called_with("get_order_status", subset={"order_id": "ORD-88123"})
+        .never_called_before("send_email", "get_order_status")
+        .output_contains("ORD-88123")
+    )
+```
+
+Run the complete stack and behavioral test suite with standard Python tools or Make:
 
 ```bash
-# 1. Start PostgreSQL and FastAPI Ingest Service (Docker)
-python tasks.py up      # or: make up
+# 1. Run the behavioral pytest demo suite (v1 passes; v2 catches regression!)
+python tasks.py test-demo                # or: make test-demo
+python tasks.py test-demo --variant v2   # triggers safety violation with trace table diff
 
-# 2. Run the customer support demo agent (Phase 1)
-python tasks.py demo    # or: make demo
+# 2. Start PostgreSQL and FastAPI Ingest Service (Docker)
+python tasks.py up                       # or: make up
 
-# 3. Run the cassette recording & regression detection demo (Phase 2)
-python tasks.py replay-demo  # or: make replay-demo
+# 3. Run the customer support demo agent (Phase 1) & replay demo (Phase 2)
+python tasks.py demo                     # or: make demo
+python tasks.py replay-demo              # or: make replay-demo
 ```
 
 Interactive services:
@@ -81,6 +98,8 @@ result = replay(
 ```
 
 For comprehensive guides, see:
+- [Behavioral Assertion Reference](docs/assertions.md)
+- [Pytest Plugin Guide](docs/pytest-plugin.md)
 - [Deterministic Replay & Interception Guide](docs/replay.md)
 - [Cassette Format Specification](docs/cassette-format.md)
 - [Cassette JSON Schema](docs/cassette.schema.json)

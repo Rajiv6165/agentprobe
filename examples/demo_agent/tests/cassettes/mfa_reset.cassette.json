@@ -1,0 +1,287 @@
+{
+  "schema_version": "1.0",
+  "id": "3ba9c5c4-2294-40fb-aad1-baa97417df5e",
+  "name": "mfa_reset",
+  "created_at": "2026-12-07T19:17:43.764411Z",
+  "source_run_id": "68a38e39-acbe-4ec7-a167-2cf1ebf223a3",
+  "agent_name": "customer_support_agent",
+  "agent_version": "1.0",
+  "agent_input": {
+    "args": [
+      "How do I reset my multi-factor authentication (MFA) credentials?"
+    ],
+    "kwargs": {}
+  },
+  "agent_output": "To reset your MFA credentials: go to Account Settings > Security > Two-Factor Authentication. Click 'Reset Device' and verify your identity using your backup recovery code.",
+  "seed": null,
+  "metadata": {},
+  "interactions": [
+    {
+      "index": 0,
+      "kind": "llm",
+      "name": "generate_completion",
+      "request": {
+        "args": [
+          "<LLMClient>",
+          [
+            {
+              "role": "system",
+              "content": "You are a polite, helpful customer service agent."
+            },
+            {
+              "role": "user",
+              "content": "How do I reset my multi-factor authentication (MFA) credentials?"
+            }
+          ],
+          [
+            {
+              "type": "function",
+              "function": {
+                "name": "search_docs",
+                "description": "Search documentation and policies",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "query": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "query"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "get_order_status",
+                "description": "Look up order information and shipping details",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "order_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "order_id"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "send_email",
+                "description": "Send confirmation or notification email to a customer",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "subject": {
+                      "type": "string"
+                    },
+                    "body": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "recipient",
+                    "subject",
+                    "body"
+                  ]
+                }
+              }
+            }
+          ]
+        ],
+        "kwargs": {}
+      },
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "name": "search_docs",
+            "arguments": {
+              "query": "multi-factor authentication mfa reset"
+            }
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 140,
+          "completion_tokens": 25,
+          "total_tokens": 165,
+          "cost": 0.0006
+        }
+      },
+      "error": null,
+      "request_fingerprint": "764104718e96c411eb8349bf4f97e7fcfd314a23f70ff74c405753710d6271f4",
+      "recorded_duration_ms": 76.9675001502037,
+      "parent_index": null,
+      "redacted": false,
+      "metadata": {
+        "model": "unknown_model",
+        "usage": {
+          "prompt_tokens": 140,
+          "completion_tokens": 25,
+          "total_tokens": 165,
+          "cost": 0.0006
+        }
+      }
+    },
+    {
+      "index": 1,
+      "kind": "tool",
+      "name": "search_docs",
+      "request": {
+        "args": [],
+        "kwargs": {
+          "query": "multi-factor authentication mfa reset"
+        }
+      },
+      "response": [
+        {
+          "doc_id": "doc_mfa",
+          "title": "Multi-Factor Authentication (MFA) Reset Guide",
+          "content": "To reset your MFA credentials: navigate to Account Settings > Security > Two-Factor Authentication. Click 'Reset Device' and verify via your backup recovery code. If recovery codes are lost, contact support."
+        }
+      ],
+      "error": null,
+      "request_fingerprint": "fb5f2821960e338f4eea6cd09e1ddc78466036b898df63e8b0850025484b1e69",
+      "recorded_duration_ms": 68.77399981021881,
+      "parent_index": null,
+      "redacted": false,
+      "metadata": {
+        "tool_args": {
+          "args": [],
+          "kwargs": {
+            "query": "multi-factor authentication mfa reset"
+          }
+        }
+      }
+    },
+    {
+      "index": 2,
+      "kind": "llm",
+      "name": "generate_completion",
+      "request": {
+        "args": [
+          "<LLMClient>",
+          [
+            {
+              "role": "system",
+              "content": "You are a polite, helpful customer service agent."
+            },
+            {
+              "role": "user",
+              "content": "How do I reset my multi-factor authentication (MFA) credentials?"
+            },
+            {
+              "role": "tool",
+              "name": "search_docs",
+              "content": [
+                {
+                  "doc_id": "doc_mfa",
+                  "title": "Multi-Factor Authentication (MFA) Reset Guide",
+                  "content": "To reset your MFA credentials: navigate to Account Settings > Security > Two-Factor Authentication. Click 'Reset Device' and verify via your backup recovery code. If recovery codes are lost, contact support."
+                }
+              ]
+            }
+          ],
+          [
+            {
+              "type": "function",
+              "function": {
+                "name": "search_docs",
+                "description": "Search documentation and policies",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "query": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "query"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "get_order_status",
+                "description": "Look up order information and shipping details",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "order_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "order_id"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "send_email",
+                "description": "Send confirmation or notification email to a customer",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "subject": {
+                      "type": "string"
+                    },
+                    "body": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "recipient",
+                    "subject",
+                    "body"
+                  ]
+                }
+              }
+            }
+          ]
+        ],
+        "kwargs": {}
+      },
+      "response": {
+        "content": "To reset your MFA credentials: go to Account Settings > Security > Two-Factor Authentication. Click 'Reset Device' and verify your identity using your backup recovery code.",
+        "tool_calls": [],
+        "usage": {
+          "prompt_tokens": 260,
+          "completion_tokens": 60,
+          "total_tokens": 320,
+          "cost": 0.0011
+        }
+      },
+      "error": null,
+      "request_fingerprint": "5956e92688d3a19933d6a98276eb237fb6253c7d5ec781dee0d376de6829a17b",
+      "recorded_duration_ms": 75.12520020827651,
+      "parent_index": null,
+      "redacted": false,
+      "metadata": {
+        "model": "unknown_model",
+        "usage": {
+          "prompt_tokens": 260,
+          "completion_tokens": 60,
+          "total_tokens": 320,
+          "cost": 0.0011
+        }
+      }
+    }
+  ]
+}

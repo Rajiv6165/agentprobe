@@ -15,16 +15,19 @@ from agentprobe.replay.session import (
     reset_current_replay_session,
     set_current_replay_session,
 )
-from agentprobe.replay.trace import Trace
+from agentprobe.replay.trace import LLMCall, StepView, ToolCall, Trace
 
 __all__ = [
     "Divergence",
+    "LLMCall",
     "Live",
     "Mock",
     "ReplayMismatchError",
     "ReplayPolicy",
     "ReplayResult",
     "ReplaySession",
+    "StepView",
+    "ToolCall",
     "Trace",
     "areplay",
     "get_current_replay_session",

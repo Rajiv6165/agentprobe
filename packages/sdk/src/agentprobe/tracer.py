@@ -384,9 +384,17 @@ class Tracer:
                                 s.set_output(payload.response)
                                 return payload.response  # type: ignore[no-any-return]
                         elif action == "mock":
-                            if payload.error is not None:
-                                raise payload.error
-                            return payload.value  # type: ignore[no-any-return]
+                            async with self.span(
+                                name=tool_name,
+                                type=SpanType.TOOL,
+                                tool_args=tool_args,
+                                mocked=True,
+                            ) as s:
+                                s.set_input(tool_args)
+                                if payload.error is not None:
+                                    raise payload.error
+                                s.set_output(payload.value)
+                                return payload.value  # type: ignore[no-any-return]
                         elif action == "skip":
                             return None  # type: ignore[return-value]
 
@@ -423,9 +431,17 @@ class Tracer:
                             s.set_output(payload.response)
                             return payload.response
                     elif action == "mock":
-                        if payload.error is not None:
-                            raise payload.error
-                        return payload.value
+                        with self.span(
+                            name=tool_name,
+                            type=SpanType.TOOL,
+                            tool_args=tool_args,
+                            mocked=True,
+                        ) as s:
+                            s.set_input(tool_args)
+                            if payload.error is not None:
+                                raise payload.error
+                            s.set_output(payload.value)
+                            return payload.value
                     elif action == "skip":
                         return None  # type: ignore[return-value]
 
@@ -442,6 +458,29 @@ class Tracer:
             return sync_wrapper
 
         return decorator
+
+    @staticmethod
+    def _apply_usage_if_present(
+        span_ctx: SpanContextManager,
+        output: Any,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        usage = None
+        if isinstance(output, dict) and isinstance(output.get("usage"), dict):
+            usage = output["usage"]
+        elif isinstance(metadata, dict) and isinstance(metadata.get("usage"), dict):
+            usage = metadata["usage"]
+        if isinstance(usage, dict):
+            prompt_t = int(usage.get("prompt_tokens", 0) or 0)
+            comp_t = int(usage.get("completion_tokens", 0) or 0)
+            total_t = usage.get("total_tokens")
+            cost_val = float(usage.get("cost", 0.0) or 0.0)
+            span_ctx.set_usage(
+                prompt_tokens=prompt_t,
+                completion_tokens=comp_t,
+                total_tokens=int(total_t) if total_t is not None else None,
+                cost=cost_val,
+            )
 
     def trace_llm(
         self,
@@ -467,11 +506,8 @@ class Tracer:
                         action, payload = session.intercept("llm", llm_name, request_payload)
                         if action == "recorded":
                             clean_meta = dict(payload.metadata)
-                            clean_meta.pop("model", None)
-                            clean_meta.pop("type", None)
-                            clean_meta.pop("name", None)
-                            clean_meta.pop("parent_id", None)
-                            clean_meta.pop("run_id", None)
+                            for k in ("model", "type", "name", "parent_id", "run_id", "usage"):
+                                clean_meta.pop(k, None)
                             async with self.span(
                                 name=llm_name,
                                 type=SpanType.LLM,
@@ -487,11 +523,21 @@ class Tracer:
                                         f"Replayed LLM error: {payload.error.message}"
                                     )
                                 s.set_output(payload.response)
+                                self._apply_usage_if_present(s, payload.response, payload.metadata)
                                 return payload.response  # type: ignore[no-any-return]
                         elif action == "mock":
-                            if payload.error is not None:
-                                raise payload.error
-                            return payload.value  # type: ignore[no-any-return]
+                            async with self.span(
+                                name=llm_name,
+                                type=SpanType.LLM,
+                                model=llm_model,
+                                mocked=True,
+                            ) as s:
+                                s.set_input(request_payload)
+                                if payload.error is not None:
+                                    raise payload.error
+                                s.set_output(payload.value)
+                                self._apply_usage_if_present(s, payload.value)
+                                return payload.value  # type: ignore[no-any-return]
                         elif action == "skip":
                             return None  # type: ignore[return-value]
 
@@ -503,6 +549,7 @@ class Tracer:
                         s.set_input(request_payload)
                         res = await func(*args, **kwargs)  # type: ignore[misc]
                         s.set_output(res)
+                        self._apply_usage_if_present(s, res)
                         return res  # type: ignore[no-any-return]
 
                 return async_wrapper  # type: ignore[return-value]
@@ -515,11 +562,8 @@ class Tracer:
                     action, payload = session.intercept("llm", llm_name, request_payload)
                     if action == "recorded":
                         clean_meta = dict(payload.metadata)
-                        clean_meta.pop("model", None)
-                        clean_meta.pop("type", None)
-                        clean_meta.pop("name", None)
-                        clean_meta.pop("parent_id", None)
-                        clean_meta.pop("run_id", None)
+                        for k in ("model", "type", "name", "parent_id", "run_id", "usage"):
+                            clean_meta.pop(k, None)
                         with self.span(
                             name=llm_name,
                             type=SpanType.LLM,
@@ -533,11 +577,21 @@ class Tracer:
                                 s.set_error_details(payload.error)
                                 raise RuntimeError(f"Replayed LLM error: {payload.error.message}")
                             s.set_output(payload.response)
+                            self._apply_usage_if_present(s, payload.response, payload.metadata)
                             return payload.response
                     elif action == "mock":
-                        if payload.error is not None:
-                            raise payload.error
-                        return payload.value
+                        with self.span(
+                            name=llm_name,
+                            type=SpanType.LLM,
+                            model=llm_model,
+                            mocked=True,
+                        ) as s:
+                            s.set_input(request_payload)
+                            if payload.error is not None:
+                                raise payload.error
+                            s.set_output(payload.value)
+                            self._apply_usage_if_present(s, payload.value)
+                            return payload.value
                     elif action == "skip":
                         return None  # type: ignore[return-value]
 
@@ -549,6 +603,7 @@ class Tracer:
                     s.set_input(request_payload)
                     res = func(*args, **kwargs)
                     s.set_output(res)
+                    self._apply_usage_if_present(s, res)
                     return res
 
             return sync_wrapper
@@ -581,9 +636,17 @@ class Tracer:
                     s.set_output(payload.response)
                     return payload.response
             elif action == "mock":
-                if payload.error is not None:
-                    raise payload.error
-                return payload.value
+                with self.span(
+                    name=name,
+                    type=SpanType.AGENT,
+                    kind="capture",
+                    mocked=True,
+                ) as s:
+                    s.set_input(request_payload)
+                    if payload.error is not None:
+                        raise payload.error
+                    s.set_output(payload.value)
+                    return payload.value
             elif action == "skip":
                 return None
 

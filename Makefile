@@ -1,4 +1,4 @@
-.PHONY: help up down test lint format migrate demo replay-demo
+.PHONY: help up down test lint format migrate demo replay-demo test-demo
 
 PYTHON ?= python
 
@@ -12,6 +12,7 @@ help:
 	@echo "  make format      - Format code across all packages using ruff"
 	@echo "  make demo        - Run the customer support demo agent"
 	@echo "  make replay-demo - Run the cassette replay regression demo"
+	@echo "  make test-demo   - Run behavioral pytest suite for the demo agent"
 
 up:
 	$(PYTHON) tasks.py up
@@ -37,3 +38,6 @@ demo:
 
 replay-demo:
 	$(PYTHON) tasks.py replay-demo
+
+test-demo:
+	$(PYTHON) tasks.py test-demo

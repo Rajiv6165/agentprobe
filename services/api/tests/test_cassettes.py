@@ -180,13 +180,16 @@ async def test_cassette_crud_and_download(client: AsyncClient) -> None:
     assert dl_json["schema_version"] == "1.0"
     assert dl_json["id"] == cas_id
 
-    # 6. DELETE /v1/cassettes/{id}
+    # 6. DELETE /v1/cassettes/{id} (hard delete)
     del_resp = await client.delete(f"/v1/cassettes/{cas_id}")
     assert del_resp.status_code == 204
 
-    # Verify cassette is deleted
+    # Verify cassette is permanently deleted across all endpoints
     assert (await client.get(f"/v1/cassettes/{cas_id}")).status_code == 404
+    assert (await client.get(f"/v1/cassettes/{cas_id}/download")).status_code == 404
     assert (await client.delete(f"/v1/cassettes/{cas_id}")).status_code == 404
+    list_after = await client.get("/v1/cassettes?project=demo_project")
+    assert not any(c["id"] == cas_id for c in list_after.json()["cassettes"])
 
     # Verify run.cassette_id was set to None
     run_resp_after = await client.get(f"/v1/runs/{run_id}")

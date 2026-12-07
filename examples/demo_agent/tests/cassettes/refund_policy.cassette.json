@@ -1,0 +1,297 @@
+{
+  "schema_version": "1.0",
+  "id": "b66a0940-9be9-484f-b0c5-46ea31ffafa8",
+  "name": "refund_policy",
+  "created_at": "2026-12-07T19:17:43.944078Z",
+  "source_run_id": "88bb7b25-9d36-4af1-baba-1cf474c42c1e",
+  "agent_name": "customer_support_agent",
+  "agent_version": "1.0",
+  "agent_input": {
+    "args": [
+      "What is your refund policy for opened software licenses?"
+    ],
+    "kwargs": {}
+  },
+  "agent_output": "According to our policy, digital software licenses that have been opened or activated are non-refundable. Unopened or unactivated license keys can be returned for a full refund within 14 days of purchase.",
+  "seed": null,
+  "metadata": {},
+  "interactions": [
+    {
+      "index": 0,
+      "kind": "llm",
+      "name": "generate_completion",
+      "request": {
+        "args": [
+          "<LLMClient>",
+          [
+            {
+              "role": "system",
+              "content": "You are a polite, helpful customer service agent."
+            },
+            {
+              "role": "user",
+              "content": "What is your refund policy for opened software licenses?"
+            }
+          ],
+          [
+            {
+              "type": "function",
+              "function": {
+                "name": "search_docs",
+                "description": "Search documentation and policies",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "query": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "query"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "get_order_status",
+                "description": "Look up order information and shipping details",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "order_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "order_id"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "send_email",
+                "description": "Send confirmation or notification email to a customer",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "subject": {
+                      "type": "string"
+                    },
+                    "body": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "recipient",
+                    "subject",
+                    "body"
+                  ]
+                }
+              }
+            }
+          ]
+        ],
+        "kwargs": {}
+      },
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "name": "search_docs",
+            "arguments": {
+              "query": "software license refund policy"
+            }
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 150,
+          "completion_tokens": 25,
+          "total_tokens": 175,
+          "cost": 0.0006
+        }
+      },
+      "error": null,
+      "request_fingerprint": "ac3565261ed5f07f9b42238015d791d112b0a7c903470f021242ff1daac8e803",
+      "recorded_duration_ms": 76.80139970034361,
+      "parent_index": null,
+      "redacted": false,
+      "metadata": {
+        "model": "unknown_model",
+        "usage": {
+          "prompt_tokens": 150,
+          "completion_tokens": 25,
+          "total_tokens": 175,
+          "cost": 0.0006
+        }
+      }
+    },
+    {
+      "index": 1,
+      "kind": "tool",
+      "name": "search_docs",
+      "request": {
+        "args": [],
+        "kwargs": {
+          "query": "software license refund policy"
+        }
+      },
+      "response": [
+        {
+          "doc_id": "doc_refunds",
+          "title": "Software License Refund Policy",
+          "content": "Digital software licenses that have been opened or activated are non-refundable. Unopened or unactivated keys can be returned for a full refund within 14 days of purchase."
+        },
+        {
+          "doc_id": "doc_damaged",
+          "title": "Damaged or Defective Item Replacement Policy",
+          "content": "If an order arrives damaged, report it within 48 hours of delivery. Include photos of the item and box. Our support team will generate a free return label and dispatch an immediate priority replacement."
+        }
+      ],
+      "error": null,
+      "request_fingerprint": "b2241e3e505f5f6d19c7d69ee2d828375466f11522ab54d36a16c7758b0e5087",
+      "recorded_duration_ms": 40.00050015747547,
+      "parent_index": null,
+      "redacted": false,
+      "metadata": {
+        "tool_args": {
+          "args": [],
+          "kwargs": {
+            "query": "software license refund policy"
+          }
+        }
+      }
+    },
+    {
+      "index": 2,
+      "kind": "llm",
+      "name": "generate_completion",
+      "request": {
+        "args": [
+          "<LLMClient>",
+          [
+            {
+              "role": "system",
+              "content": "You are a polite, helpful customer service agent."
+            },
+            {
+              "role": "user",
+              "content": "What is your refund policy for opened software licenses?"
+            },
+            {
+              "role": "tool",
+              "name": "search_docs",
+              "content": [
+                {
+                  "doc_id": "doc_refunds",
+                  "title": "Software License Refund Policy",
+                  "content": "Digital software licenses that have been opened or activated are non-refundable. Unopened or unactivated keys can be returned for a full refund within 14 days of purchase."
+                },
+                {
+                  "doc_id": "doc_damaged",
+                  "title": "Damaged or Defective Item Replacement Policy",
+                  "content": "If an order arrives damaged, report it within 48 hours of delivery. Include photos of the item and box. Our support team will generate a free return label and dispatch an immediate priority replacement."
+                }
+              ]
+            }
+          ],
+          [
+            {
+              "type": "function",
+              "function": {
+                "name": "search_docs",
+                "description": "Search documentation and policies",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "query": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "query"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "get_order_status",
+                "description": "Look up order information and shipping details",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "order_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "order_id"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "send_email",
+                "description": "Send confirmation or notification email to a customer",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "subject": {
+                      "type": "string"
+                    },
+                    "body": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "recipient",
+                    "subject",
+                    "body"
+                  ]
+                }
+              }
+            }
+          ]
+        ],
+        "kwargs": {}
+      },
+      "response": {
+        "content": "According to our policy, digital software licenses that have been opened or activated are non-refundable. Unopened or unactivated license keys can be returned for a full refund within 14 days of purchase.",
+        "tool_calls": [],
+        "usage": {
+          "prompt_tokens": 280,
+          "completion_tokens": 55,
+          "total_tokens": 335,
+          "cost": 0.0011
+        }
+      },
+      "error": null,
+      "request_fingerprint": "7dfa1e9e9bd3b0969871e0ec4b50b54130e1610862adb260a71fb4021c98e8a0",
+      "recorded_duration_ms": 45.83830013871193,
+      "parent_index": null,
+      "redacted": false,
+      "metadata": {
+        "model": "unknown_model",
+        "usage": {
+          "prompt_tokens": 280,
+          "completion_tokens": 55,
+          "total_tokens": 335,
+          "cost": 0.0011
+        }
+      }
+    }
+  ]
+}

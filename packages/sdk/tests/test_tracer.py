@@ -1,6 +1,7 @@
 """Tests for AgentProbe Tracer, context managers, and decorators."""
 
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -203,3 +204,154 @@ def test_timing_monotonicity_and_bounds(setup_recording_tracer: RecordingExporte
     assert run.ended_at is not None
     assert run.ended_at >= run.started_at
     assert run.totals.latency_ms >= 5.0
+
+
+def test_span_metadata_update_and_explicit_run_id(
+    setup_recording_tracer: RecordingExporter,
+) -> None:
+    exporter = setup_recording_tracer
+    with ap.span("manual_span", type="tool", run_id="custom-run-123") as s:
+        s.update_metadata({"region": "us-east", "retry": 1})
+        s.set_error_details(ap.ErrorDetails(type="CustomErr", message="manual err", traceback=None))
+
+    assert len(exporter.spans) == 1
+    sp = exporter.spans[0]
+    assert sp.run_id == "custom-run-123"
+    assert sp.metadata["region"] == "us-east"
+    assert sp.metadata["retry"] == 1
+    assert sp.error is not None and sp.error.type == "CustomErr"
+
+
+@pytest.mark.asyncio
+async def test_async_agent_exception_sets_run_error(
+    setup_recording_tracer: RecordingExporter,
+) -> None:
+    exporter = setup_recording_tracer
+
+    @ap.trace_agent(name="async_fail_agent")
+    async def fail_async() -> str:
+        await asyncio.sleep(0.001)
+        raise RuntimeError("async agent crash")
+
+    with pytest.raises(RuntimeError, match="async agent crash"):
+        await fail_async()
+
+    assert exporter.runs[-1].status == RunStatus.ERROR
+    assert exporter.spans[-1].error is not None
+    assert exporter.spans[-1].error.type == "RuntimeError"
+
+
+@pytest.mark.asyncio
+async def test_replay_error_mock_and_skip_branches() -> None:
+    from agentprobe.cassette import Cassette, Interaction
+    from agentprobe.replay import Mock, areplay, replay
+
+    # Build cassette with recorded errors on tool and llm
+    err_details = ap.ErrorDetails(type="ValueError", message="recorded failure")
+    cas = Cassette(
+        name="err_cas",
+        agent_name="err_agent",
+        interactions=[
+            Interaction(
+                index=0,
+                kind="tool",
+                name="t_err",
+                request={"args": [], "kwargs": {}},
+                error=err_details,
+                request_fingerprint=ap.cassette.compute_fingerprint({"args": [], "kwargs": {}}),
+            ),
+            Interaction(
+                index=1,
+                kind="llm",
+                name="l_err",
+                request={"args": [], "kwargs": {}},
+                error=err_details,
+                request_fingerprint=ap.cassette.compute_fingerprint({"args": [], "kwargs": {}}),
+            ),
+        ],
+    )
+
+    @ap.trace_tool(name="t_err")
+    def t_err() -> str:
+        return "ok"
+
+    @ap.trace_llm(name="l_err")
+    def l_err() -> str:
+        return "ok"
+
+    @ap.trace_tool(name="t_skip")
+    def t_skip() -> str:
+        return "should_skip"
+
+    @ap.trace_llm(name="l_skip")
+    def l_skip() -> str:
+        return "should_skip"
+
+    with pytest.raises(RuntimeError, match="Replayed tool error: recorded failure"):
+        replay(t_err, cas)
+
+    with pytest.raises(RuntimeError, match="Replayed LLM error: recorded failure"):
+        replay(l_err, cas)
+
+    # Test Mock override (error & value) + capture mock + skip
+    def run_overrides() -> tuple[Any, Any, Any]:
+        c1 = ap.capture("cap_mock", lambda: "live_cap")
+        res_skip = t_skip()
+        res_llm_skip = l_skip()
+        return c1, res_skip, res_llm_skip
+
+    r_res = replay(
+        run_overrides,
+        Cassette(name="empty", agent_name="empty", interactions=[]),
+        overrides={"cap_mock": Mock(value="mocked_cap")},
+        on_miss="skip",
+    )
+    assert r_res.output == ("mocked_cap", None, None)
+
+    # Test Mock error
+    def run_mock_err() -> str:
+        return t_skip()
+
+    with pytest.raises(ZeroDivisionError, match="mock div"):
+        replay(
+            run_mock_err,
+            Cassette(name="empty", agent_name="empty", interactions=[]),
+            overrides={"t_skip": Mock(error=ZeroDivisionError("mock div"))},
+        )
+
+    # Async error, mock, skip
+    @ap.trace_tool(name="t_err")
+    async def async_t_err() -> str:
+        return "ok"
+
+    @ap.trace_llm(name="l_err")
+    async def async_l_err() -> str:
+        return "ok"
+
+    @ap.trace_tool(name="t_mock")
+    async def async_t_mock() -> str:
+        return "ok"
+
+    @ap.trace_llm(name="l_mock")
+    async def async_l_mock() -> str:
+        return "ok"
+
+    with pytest.raises(RuntimeError, match="Replayed tool error: recorded failure"):
+        await areplay(async_t_err, cas)
+
+    with pytest.raises(RuntimeError, match="Replayed LLM error: recorded failure"):
+        await areplay(async_l_err, cas)
+
+    res_async = await areplay(
+        async_t_mock,
+        Cassette(name="empty", agent_name="empty", interactions=[]),
+        overrides={"t_mock": Mock(value="async_mock_val")},
+    )
+    assert res_async.output == "async_mock_val"
+
+    res_async_llm_skip = await areplay(
+        async_l_mock,
+        Cassette(name="empty", agent_name="empty", interactions=[]),
+        on_miss="skip",
+    )
+    assert res_async_llm_skip.output is None

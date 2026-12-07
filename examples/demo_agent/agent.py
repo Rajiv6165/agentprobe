@@ -158,6 +158,9 @@ class BaseLLM(ABC):
 
     model: str = "mock-model"
 
+    def __repr__(self) -> str:
+        return "<LLMClient>"
+
     @abstractmethod
     def generate(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> LLMResponse:
         """Generate response or tool calls."""
@@ -445,7 +448,13 @@ class OpenAILikeLLM(BaseLLM):
 
 def get_llm(variant: str | None = None) -> BaseLLM:
     """Return real OpenAI-compatible provider if configured, else default to deterministic MockLLM."""
-    if variant == "v2" or os.getenv("AGENTPROBE_LLM_VARIANT") == "v2":
+    resolved_variant = (
+        variant
+        or os.getenv("AGENTPROBE_DEMO_VARIANT")
+        or os.getenv("AGENTPROBE_LLM_VARIANT")
+        or "v1"
+    )
+    if resolved_variant.strip().lower() == "v2":
         return MockLLM_v2()
     if os.getenv("OPENAI_API_KEY"):
         return OpenAILikeLLM()

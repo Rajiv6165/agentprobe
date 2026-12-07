@@ -54,13 +54,15 @@ class FingerprintMatcher(BaseMatcher):
         self._lock = threading.Lock()
         self._consumed_indices: set[int] = set()
 
-        # Group interactions by fingerprint in recorded order
-        self._by_fingerprint: dict[str, list[Interaction]] = {}
+        # Group interactions by (kind, name, fingerprint) in recorded order
+        self._by_key: dict[tuple[str, str, str], list[Interaction]] = {}
         for item in cassette.interactions:
-            self._by_fingerprint.setdefault(item.request_fingerprint, []).append(item)
+            self._by_key.setdefault((item.kind, item.name, item.request_fingerprint), []).append(
+                item
+            )
 
-        # Occurrence counter per fingerprint
-        self._fingerprint_counters: dict[str, int] = {fp: 0 for fp in self._by_fingerprint}
+        # Occurrence counter per (kind, name, fingerprint)
+        self._key_counters: dict[tuple[str, str, str], int] = {k: 0 for k in self._by_key}
 
     def match(
         self,
@@ -70,12 +72,13 @@ class FingerprintMatcher(BaseMatcher):
         fingerprint: str,
     ) -> tuple[Interaction | None, Interaction | None]:
         with self._lock:
-            candidates = self._by_fingerprint.get(fingerprint, [])
-            current_idx = self._fingerprint_counters.get(fingerprint, 0)
+            key = (kind, name, fingerprint)
+            candidates = self._by_key.get(key, [])
+            current_idx = self._key_counters.get(key, 0)
 
             if current_idx < len(candidates):
                 interaction = candidates[current_idx]
-                self._fingerprint_counters[fingerprint] = current_idx + 1
+                self._key_counters[key] = current_idx + 1
                 self._consumed_indices.add(interaction.index)
                 return interaction, None
 
