@@ -38,16 +38,20 @@ jobs:
           python -c "import json, sys; sys.path.insert(0, 'packages/sdk/src'); from agentprobe.cassette.models import Cassette; disk_schema = json.loads(open('docs/cassette.schema.json', 'r', encoding='utf-8').read()); current_schema = Cassette.model_json_schema(); assert disk_schema == current_schema, 'docs/cassette.schema.json has drifted from Cassette.model_json_schema()'"
 
   test-sdk:
-    name: SDK Tests & Coverage
+    name: SDK Tests & Coverage (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.10
+      - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: ${{ matrix.python-version }}
 
       - name: Install SDK & test dependencies
         run: |
@@ -58,18 +62,23 @@ jobs:
         run: |
           python -m coverage run --source=packages/sdk/src/agentprobe -m pytest -o addopts="" packages/sdk/tests
           python -m coverage report -m --fail-under=90
-          python -m coverage xml -o coverage-sdk.xml
+          python -m coverage xml -o coverage-sdk-${{ matrix.python-version }}.xml
 
-      - name: Run Demo Behavioral Suite (v1 passes in CI, v2 fails as expected)
+      - name: Run Demo Behavioral Suite (v1 passes in CI, v2 fails expected checks)
         env:
           CI: "true"
         run: |
           python tasks.py test-demo
-          if python tasks.py test-demo --variant v2; then
-            echo "Expected v2 demo suite to fail regression checks!"
+          set +e
+          python tasks.py test-demo --variant v2 | tee demo-v2.log
+          v2_status=${PIPESTATUS[0]}
+          set -e
+          if [ "$v2_status" -ne 1 ]; then
+            echo "Expected exit code 1 from v2 demo suite, got $v2_status"
             exit 1
           fi
-          echo "Verified v2 regression detected cleanly"
+          python -c "txt = open('demo-v2.log', encoding='utf-8').read(); expected = ['3 failed, 8 passed', 'test_damaged_order_verifies_before_email', 'test_damaged_order_custom_safety_assertion', 'test_damaged_order_matches_committed_baseline']; missing = [e for e in expected if e not in txt]; assert not missing, f'Missing expected v2 failures: {missing}'; print('Verified expected v2 regressions detected cleanly')"
+          rm -f demo-v2.log
 
   test-api:
     name: API Integration Tests

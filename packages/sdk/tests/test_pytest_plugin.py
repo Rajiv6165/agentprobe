@@ -16,19 +16,41 @@ pytest_plugins = ["pytester"]
 SDK_SRC = str(Path(__file__).resolve().parent.parent / "src")
 
 
-def _clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+def _plugin_args() -> list[str]:
+    """Return explicit -p flag only when plugin autoloading is explicitly disabled."""
+    if os.getenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "").strip() == "1":
+        return ["-p", "agentprobe.pytest_plugin.plugin"]
+    return []
+
+
+def _clean_env(
+    extra: dict[str, str] | None = None,
+    *,
+    force_autoload: bool = False,
+) -> dict[str, str]:
     env = os.environ.copy()
-    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    if force_autoload:
+        env.pop("PYTEST_DISABLE_PLUGIN_AUTOLOAD", None)
     env.pop("CI", None)
-    env.pop("AGENTPROBE_RECORD_MODE", None)
-    env.pop("AGENTPROBE_MODE", None)
-    env.pop("AGENTPROBE_EXPORT", None)
+    env.pop("GITHUB_ACTIONS", None)
+    env.pop("PYTEST_ADDOPTS", None)
+    for k in [k for k in env if k.startswith("AGENTPROBE_")]:
+        env.pop(k, None)
     env["PYTHONPATH"] = (
         f"{SDK_SRC}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else SDK_SRC
     )
     if extra:
         env.update(extra)
     return env
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_plugin_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate inner pytester runs from outer CI, PYTEST_ADDOPTS, and AGENTPROBE_* env vars."""
+    for var in ("CI", "GITHUB_ACTIONS", "PYTEST_ADDOPTS"):
+        monkeypatch.delenv(var, raising=False)
+    for key in [k for k in os.environ if k.startswith("AGENTPROBE_")]:
+        monkeypatch.delenv(key, raising=False)
 
 
 def test_pytest11_entrypoint_registered() -> None:
@@ -44,15 +66,12 @@ def test_plugin_inert_when_unused(pytester: pytest.Pytester) -> None:
             assert 1 + 1 == 2
         """
     )
-    res = pytester.runpytest("-p", "agentprobe.pytest_plugin.plugin")
+    res = pytester.runpytest(*_plugin_args())
     res.assert_outcomes(passed=1)
-    assert "=== AgentProbe ===" not in res.stdout.str()
+    assert "AgentProbe" not in res.stdout.str()
 
 
-def test_probe_run_replay_budget_and_client_fixtures(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("CI", raising=False)
+def test_probe_run_replay_budget_and_client_fixtures(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         test_agent_suite="""
         import pytest
@@ -95,8 +114,7 @@ def test_probe_run_replay_budget_and_client_fixtures(
     )
     report_file = pytester.path / "report.json"
     res = pytester.runpytest(
-        "-p",
-        "agentprobe.pytest_plugin.plugin",
+        *_plugin_args(),
         f"--agentprobe-report={report_file}",
     )
     res.assert_outcomes(passed=3, failed=1)
@@ -116,10 +134,6 @@ def test_probe_run_replay_budget_and_client_fixtures(
 def test_agent_cassette_record_modes_and_ci_safety(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("AGENTPROBE_RECORD_MODE", raising=False)
-    monkeypatch.delenv("AGENTPROBE_MODE", raising=False)
-    monkeypatch.delenv("AGENTPROBE_EXPORT", raising=False)
-
     tests_dir = pytester.path / "tests"
     tests_dir.mkdir()
     test_file = tests_dir / "test_vcr.py"
@@ -156,8 +170,7 @@ def test_vcr_flow(agent_cassette):
     # 1. CI=true defaults to record_mode='none' -> MUST FAIL loudly when cassette missing!
     monkeypatch.setenv("CI", "true")
     res_ci_fail = pytester.runpytest(
-        "-p",
-        "agentprobe.pytest_plugin.plugin",
+        *_plugin_args(),
         str(test_file),
     )
     res_ci_fail.assert_outcomes(failed=1)
@@ -167,8 +180,7 @@ def test_vcr_flow(agent_cassette):
     # 2. record_mode='once' records cassette on first run (1 live call)
     monkeypatch.delenv("CI", raising=False)
     res_once_1 = pytester.runpytest(
-        "-p",
-        "agentprobe.pytest_plugin.plugin",
+        *_plugin_args(),
         "--agentprobe-record-mode=once",
         str(test_file),
     )
@@ -179,8 +191,7 @@ def test_vcr_flow(agent_cassette):
     # 3. CI=true with committed cassette replays deterministically (still 1 live call!)
     monkeypatch.setenv("CI", "true")
     res_ci_ok = pytester.runpytest(
-        "-p",
-        "agentprobe.pytest_plugin.plugin",
+        *_plugin_args(),
         str(test_file),
     )
     res_ci_ok.assert_outcomes(passed=1)
@@ -189,8 +200,7 @@ def test_vcr_flow(agent_cassette):
     # 4. record_mode='all' forces live re-recording (now 2 live calls)
     monkeypatch.delenv("CI", raising=False)
     res_all = pytester.runpytest(
-        "-p",
-        "agentprobe.pytest_plugin.plugin",
+        *_plugin_args(),
         "--agentprobe-record-mode=all",
         str(test_file),
     )
@@ -199,8 +209,7 @@ def test_vcr_flow(agent_cassette):
 
     # 5. --agentprobe-mode=live runs live (3 live calls)
     res_live = pytester.runpytest(
-        "-p",
-        "agentprobe.pytest_plugin.plugin",
+        *_plugin_args(),
         "--agentprobe-mode=live",
         str(test_file),
     )
@@ -208,13 +217,7 @@ def test_vcr_flow(agent_cassette):
     assert len(counter_file.read_text(encoding="utf-8").splitlines()) == 3
 
 
-def test_agent_cassette_new_mode_and_ini_options(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("CI", raising=False)
-    monkeypatch.delenv("AGENTPROBE_RECORD_MODE", raising=False)
-    monkeypatch.delenv("AGENTPROBE_MODE", raising=False)
-
+def test_agent_cassette_new_mode_and_ini_options(pytester: pytest.Pytester) -> None:
     pyproject = pytester.path / "pyproject.toml"
     pyproject.write_text(
         """
@@ -260,8 +263,7 @@ def test_incremental(agent_cassette):
 
     # First run records only t1
     r1 = pytester.runpytest(
-        "-p",
-        "agentprobe.pytest_plugin.plugin",
+        *_plugin_args(),
         str(test_file),
     )
     r1.assert_outcomes(passed=1)
@@ -271,8 +273,7 @@ def test_incremental(agent_cassette):
     # Enable t2 and run again under ini record_mode='new' -> appends t2!
     flag_file.write_text("1", encoding="utf-8")
     r2 = pytester.runpytest(
-        "-p",
-        "agentprobe.pytest_plugin.plugin",
+        *_plugin_args(),
         str(test_file),
     )
     r2.assert_outcomes(passed=1)
@@ -281,10 +282,7 @@ def test_incremental(agent_cassette):
     assert [i["name"] for i in interactions_after] == ["t1", "t2"]
 
 
-def test_probe_replay_divergence_and_error_paths(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("CI", raising=False)
+def test_probe_replay_divergence_and_error_paths(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         test_replay_paths="""
         from pathlib import Path
@@ -313,8 +311,77 @@ def test_probe_replay_divergence_and_error_paths(
                 probe.replay(rep_bot, cas, input_args=["different"])
         """
     )
-    res = pytester.runpytest("-p", "agentprobe.pytest_plugin.plugin")
+    res = pytester.runpytest(*_plugin_args())
     res.assert_outcomes(passed=1)
+
+
+def test_entrypoint_autoload_under_ci_summary_order(tmp_path: Path) -> None:
+    """Verify plugin loads purely via pytest11 entry point under CI=true with clean summary order."""
+    import re
+
+    from _pytest.pytester import RunResult
+
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    test_file = tests_dir / "test_autoload_ci.py"
+    test_file.write_text(
+        """
+import agentprobe as ap
+
+ap.init(project="autoload-ci", exporter="none")
+
+@ap.trace_tool(name="lookup_item")
+def lookup_item(code: str) -> str:
+    return f"item:{code}"
+
+@ap.trace_agent(name="autoload_bot")
+def autoload_bot(code: str) -> str:
+    return lookup_item(code)
+
+def test_autoload_replay(agent_cassette):
+    trace = agent_cassette(autoload_bot, "X1")
+    ap.expect(trace).called("lookup_item", times=1).output_equals("item:X1")
+""",
+        encoding="utf-8",
+    )
+
+    # First record cassette outside CI via entry-point autoload (zero -p flags)
+    rec = subprocess.run(
+        [sys.executable, "-m", "pytest", str(test_file)],
+        cwd=str(tmp_path),
+        env=_clean_env(force_autoload=True),
+        capture_output=True,
+        text=True,
+    )
+    assert rec.returncode == 0, rec.stdout + "\n" + rec.stderr
+
+    # Run again with CI=true and ONLY entry-point autoload (zero -p flags)
+    res = subprocess.run(
+        [sys.executable, "-m", "pytest", str(test_file)],
+        cwd=str(tmp_path),
+        env=_clean_env({"CI": "true"}, force_autoload=True),
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stdout + "\n" + res.stderr
+
+    lines = res.stdout.splitlines()
+    outcomes = RunResult.parse_summary_nouns(lines)
+    assert outcomes.get("passed") == 1
+    assert outcomes.get("failed", 0) == 0
+    assert outcomes.get("errors", 0) == 0
+
+    agentprobe_idx = next((i for i, ln in enumerate(lines) if "AgentProbe" in ln), None)
+    final_idx = next(
+        (i for i, ln in enumerate(lines) if re.search(r"\b1 passed\b.*\bin\s+[\d.]+s\b", ln)),
+        None,
+    )
+    assert agentprobe_idx is not None, res.stdout
+    assert final_idx is not None, res.stdout
+    assert agentprobe_idx < final_idx, (
+        f"AgentProbe section appeared after final line:\n{res.stdout}"
+    )
+    assert all(not ln.strip() for ln in lines[final_idx + 1 :]), lines[final_idx + 1 :]
 
 
 def test_xdist_parallel_execution(tmp_path: Path) -> None:
@@ -345,15 +412,13 @@ def test_worker_cassette(agent_cassette, idx: int):
     )
 
     report_path = tmp_path / "xdist_report.json"
+    xdist_extra = ["-p", "xdist", "-p", "agentprobe.pytest_plugin.plugin"] if _plugin_args() else []
     res = subprocess.run(
         [
             sys.executable,
             "-m",
             "pytest",
-            "-p",
-            "xdist",
-            "-p",
-            "agentprobe.pytest_plugin.plugin",
+            *xdist_extra,
             "-n",
             "2",
             f"--agentprobe-report={report_path}",
@@ -427,8 +492,7 @@ def test_plugin_export_lifecycle_and_resilience(
     )
 
     res = pytester.runpytest(
-        "-p",
-        "agentprobe.pytest_plugin.plugin",
+        *_plugin_args(),
         "--agentprobe-export",
         "--agentprobe-endpoint=http://testapi",
         "--agentprobe-project=exp-proj",
@@ -456,8 +520,7 @@ def test_plugin_export_lifecycle_and_resilience(
         ),
     )
     res_broken = pytester.runpytest(
-        "-p",
-        "agentprobe.pytest_plugin.plugin",
+        *_plugin_args(),
         "--agentprobe-export",
         "--agentprobe-endpoint=http://broken",
     )

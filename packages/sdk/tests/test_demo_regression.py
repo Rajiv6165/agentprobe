@@ -12,9 +12,18 @@ DEMO_TEST = ROOT_DIR / "examples" / "demo_agent" / "tests" / "test_support_agent
 SDK_SRC = ROOT_DIR / "packages" / "sdk" / "src"
 
 
-def _demo_env(variant: str, ci: bool = True) -> dict[str, str]:
+def _demo_env(variant: str, ci: bool = True) -> tuple[dict[str, str], list[str]]:
     env = os.environ.copy()
-    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    disable_autoload = (
+        os.getenv("AGENTPROBE_DISABLE_AUTOLOAD", "").strip() == "1"
+        or os.getenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "").strip() == "1"
+    )
+    if disable_autoload:
+        env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+        plugin_args = ["-p", "agentprobe.pytest_plugin.plugin"]
+    else:
+        env.pop("PYTEST_DISABLE_PLUGIN_AUTOLOAD", None)
+        plugin_args = []
     env["AGENTPROBE_DEMO_VARIANT"] = variant
     if ci:
         env["CI"] = "true"
@@ -24,22 +33,22 @@ def _demo_env(variant: str, ci: bool = True) -> dict[str, str]:
     if env.get("PYTHONPATH"):
         paths.append(env["PYTHONPATH"])
     env["PYTHONPATH"] = os.pathsep.join(paths)
-    return env
+    return env, plugin_args
 
 
 def test_demo_suite_passes_under_v1_in_ci() -> None:
+    env, plugin_args = _demo_env("v1", ci=True)
     res = subprocess.run(
         [
             sys.executable,
             "-m",
             "pytest",
-            "-p",
-            "agentprobe.pytest_plugin.plugin",
+            *plugin_args,
             str(DEMO_TEST),
             "-v",
         ],
         cwd=str(ROOT_DIR),
-        env=_demo_env("v1", ci=True),
+        env=env,
         capture_output=True,
         text=True,
     )
@@ -50,18 +59,18 @@ def test_demo_suite_passes_under_v1_in_ci() -> None:
 
 
 def test_demo_suite_detects_v2_regression_with_clear_message() -> None:
+    env, plugin_args = _demo_env("v2", ci=True)
     res = subprocess.run(
         [
             sys.executable,
             "-m",
             "pytest",
-            "-p",
-            "agentprobe.pytest_plugin.plugin",
+            *plugin_args,
             str(DEMO_TEST),
             "-v",
         ],
         cwd=str(ROOT_DIR),
-        env=_demo_env("v2", ci=True),
+        env=env,
         capture_output=True,
         text=True,
     )

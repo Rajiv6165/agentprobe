@@ -5,6 +5,7 @@ __pycache__/
 
 # Caches and environments
 .venv/
+.venv*/
 .env
 .mypy_cache/
 .ruff_cache/

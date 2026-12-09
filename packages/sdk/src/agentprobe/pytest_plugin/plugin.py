@@ -179,6 +179,7 @@ class _PluginSessionState:
     suite_run_id: str | None = None
     activated: bool = False
     records: list[dict[str, Any]] = field(default_factory=list)
+    collector_name: str | None = None
 
     def get_client(self) -> AgentProbeClient:
         if self.client is None:
@@ -777,9 +778,6 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 def pytest_configure(config: pytest.Config) -> None:
     """Initialize plugin state and register the `agentprobe` marker."""
-    if not hasattr(config, "workerinput"):
-        _CONTROLLER_RECORDS.clear()
-
     config.addinivalue_line(
         "markers",
         (
@@ -841,7 +839,21 @@ def pytest_configure(config: pytest.Config) -> None:
         api_key=api_key,
         activated=bool(export_enabled or report_path),
     )
+    if not hasattr(config, "workerinput"):
+        collector_name = f"agentprobe-collector-{id(config)}"
+        config.pluginmanager.register(_SessionRecordCollector(state), name=collector_name)
+        state.collector_name = collector_name
     config.stash[_STASH_KEY] = state
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    """Unregister per-session collector without writing any terminal output."""
+    state = config.stash.get(_STASH_KEY, None)
+    if state is not None and state.collector_name:
+        plugin_obj = config.pluginmanager.get_plugin(state.collector_name)
+        if plugin_obj is not None:
+            config.pluginmanager.unregister(plugin_obj)
+        state.collector_name = None
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
@@ -1025,17 +1037,19 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, None]:
         reset_assertion_hook(token)
 
 
-def pytest_runtest_logreport(report: pytest.TestReport) -> None:
-    """Collect AgentProbe records on controller (supports both serial and xdist parallel runs)."""
-    for prop_name, prop_val in getattr(report, "user_properties", []):
-        if prop_name == "agentprobe" and isinstance(prop_val, dict):
-            # Avoid holding heavy references; plugin terminal summary uses current config
-            _CONTROLLER_RECORDS.append(prop_val)
+class _SessionRecordCollector:
+    """Per-session hook receiver collecting AgentProbe reports without module-global state."""
+
+    def __init__(self, state: _PluginSessionState) -> None:
+        self._state = state
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        for prop_name, prop_val in getattr(report, "user_properties", []):
+            if prop_name == "agentprobe" and isinstance(prop_val, dict):
+                self._state.records.append(prop_val)
 
 
-_CONTROLLER_RECORDS: list[dict[str, Any]] = []
-
-
+@pytest.hookimpl(tryfirst=True)
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     """Write JSON report and upload suite results/finalization to AgentProbe API."""
     config = session.config
@@ -1046,7 +1060,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if state is None:
         return
 
-    records = [r for r in _CONTROLLER_RECORDS]
+    records = list(state.records)
     if records:
         state.activated = True
 
@@ -1120,14 +1134,15 @@ def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: pyte
         return
 
     state = config.stash.get(_STASH_KEY, None)
-    records = list(_CONTROLLER_RECORDS)
-    if state is None or (not state.activated and not records):
+    if state is None:
+        return
+    records = list(state.records)
+    if not state.activated and not records:
         return
 
     terminalreporter.section("AgentProbe", sep="=")
     if not records:
         terminalreporter.write_line("No AgentProbe test records captured.")
-        _CONTROLLER_RECORDS.clear()
         return
 
     header = (
@@ -1179,4 +1194,3 @@ def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: pyte
     )
     if state.suite_run_id:
         terminalreporter.write_line(f"Exported Suite Run ID: {state.suite_run_id}")
-    _CONTROLLER_RECORDS.clear()

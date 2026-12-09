@@ -81,22 +81,31 @@ def task_down() -> int:
     return run_cmd([*dc, "down"])
 
 
+def _autoload_disabled() -> bool:
+    return os.getenv("AGENTPROBE_DISABLE_AUTOLOAD", "").strip() == "1"
+
+
 def task_test() -> int:
     """Run pytest suites for both SDK and API."""
-    test_env = {
-        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-    }
+    disable_autoload = _autoload_disabled()
+    test_env: dict[str, str] = {}
+    if disable_autoload:
+        test_env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+        sdk_plugins = ["-p", "asyncio", "-p", "xdist", "-p", "agentprobe.pytest_plugin.plugin"]
+        api_plugins = ["-p", "asyncio", "-p", "pytest_cov"]
+    else:
+        sdk_plugins = []
+        api_plugins = []
+
     print("=== Running SDK Tests ===")
     sdk_code = run_cmd([
         "python", "-m", "coverage", "run",
         "--source=packages/sdk/src/agentprobe",
         "-m", "pytest",
-        "-p", "asyncio",
-        "-p", "xdist",
-        "-p", "agentprobe.pytest_plugin.plugin",
+        *sdk_plugins,
         "-o", "addopts=",
         "packages/sdk/tests",
-    ], env=test_env)
+    ], env=test_env or None)
     if sdk_code != 0:
         return sdk_code
     cov_code = run_cmd(["python", "-m", "coverage", "report", "-m", "--fail-under=90"])
@@ -107,11 +116,10 @@ def task_test() -> int:
     api_dir = ROOT_DIR / "services" / "api"
     api_code = run_cmd([
         "python", "-m", "pytest",
-        "-p", "asyncio",
-        "-p", "pytest_cov",
+        *api_plugins,
         "tests",
         "--cov=app", "--cov-report=term-missing", "--cov-fail-under=90"
-    ], cwd=api_dir, env=test_env)
+    ], cwd=api_dir, env=test_env or None)
     return api_code
 
 
@@ -165,16 +173,20 @@ def task_replay_demo() -> int:
 
 def task_test_demo(variant: str = "v1", extra_args: list[str] | None = None) -> int:
     """Run the behavioral pytest suite for the customer support demo agent."""
-    demo_env = {
-        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+    demo_env: dict[str, str] = {
         "AGENTPROBE_DEMO_VARIANT": variant,
     }
+    if _autoload_disabled():
+        demo_env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+        plugin_args = ["-p", "agentprobe.pytest_plugin.plugin"]
+    else:
+        plugin_args = []
+
     cmd = [
         "python",
         "-m",
         "pytest",
-        "-p",
-        "agentprobe.pytest_plugin.plugin",
+        *plugin_args,
         "examples/demo_agent/tests/test_support_agent.py",
         "-v",
     ]
