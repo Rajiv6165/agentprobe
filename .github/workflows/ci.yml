@@ -33,9 +33,9 @@ jobs:
       - name: Run Mypy Strict on SDK
         run: python -m mypy packages/sdk/src/agentprobe
 
-      - name: Verify Cassette Schema Drift
+      - name: Verify Cassette & Diff Schema Drift
         run: |
-          python -c "import json, sys; sys.path.insert(0, 'packages/sdk/src'); from agentprobe.cassette.models import Cassette; disk_schema = json.loads(open('docs/cassette.schema.json', 'r', encoding='utf-8').read()); current_schema = Cassette.model_json_schema(); assert disk_schema == current_schema, 'docs/cassette.schema.json has drifted from Cassette.model_json_schema()'"
+          python -c "import json, sys; sys.path.insert(0, 'packages/sdk/src'); from agentprobe.cassette.models import Cassette; from agentprobe.diff.models import DiffResult; assert json.loads(open('docs/cassette.schema.json', 'r', encoding='utf-8').read()) == Cassette.model_json_schema(), 'docs/cassette.schema.json drifted'; assert json.loads(open('docs/diff.schema.json', 'r', encoding='utf-8').read()) == DiffResult.model_json_schema(), 'docs/diff.schema.json drifted'"
 
   test-sdk:
     name: SDK Tests & Coverage (Python ${{ matrix.python-version }})
@@ -110,7 +110,7 @@ jobs:
       - name: Install API & test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e "services/api[dev]"
+          python -m pip install -e packages/sdk -e "services/api[dev]"
 
       - name: Run Database Migrations
         env:

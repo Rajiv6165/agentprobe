@@ -1,4 +1,4 @@
-.PHONY: help up down test lint format migrate demo replay-demo test-demo
+.PHONY: help up down test lint format migrate demo replay-demo test-demo diff-demo smoke
 
 PYTHON ?= python
 
@@ -13,6 +13,8 @@ help:
 	@echo "  make demo        - Run the customer support demo agent"
 	@echo "  make replay-demo - Run the cassette replay regression demo"
 	@echo "  make test-demo   - Run behavioral pytest suite for the demo agent"
+	@echo "  make diff-demo   - Run the Phase 4 behavior diff & multi-run demo"
+	@echo "  make smoke       - Run end-to-end Docker Compose smoke verification"
 
 up:
 	$(PYTHON) tasks.py up
@@ -41,3 +43,9 @@ replay-demo:
 
 test-demo:
 	$(PYTHON) tasks.py test-demo
+
+diff-demo:
+	$(PYTHON) tasks.py diff-demo
+
+smoke:
+	$(PYTHON) tasks.py smoke

@@ -242,10 +242,13 @@ def test_ordering_and_loop_assertions() -> None:
     with pytest.raises(AgentAssertionError) as exc_order:
         ap.expect(regressed).never_called_before("send_email", "get_order_status")
     msg = str(exc_order.value)
-    assert (
-        "Safety violation: 'send_email' was called at step #1 BEFORE prerequisite 'get_order_status' at step #2"
-        in msg
-    )
+    headline = "Safety violation: 'send_email' was called at step #1 BEFORE prerequisite 'get_order_status' at step #2."
+    assert msg.startswith(f"AgentProbe Assertion Failed: {headline}\n")
+    assert msg.count(headline) == 1
+    assert "  Assertion: never_called_before" in msg
+    assert "  Expected:  \"'get_order_status' before 'send_email'\"" in msg
+    assert "  Actual:    \"'send_email' (#1) -> 'get_order_status' (#2)\"" in msg
+    assert "  Steps:     [1, 2]" in msg
     assert ">>>   1" in msg
     assert ">>>   2" in msg
 
@@ -459,6 +462,36 @@ def test_matches_baseline_cassette_and_trace() -> None:
     )
     with pytest.raises(AgentAssertionError, match="Tool call count diverged from baseline"):
         ap.expect(shorter).matches_baseline(cassette)
+
+
+def test_no_regression_vs_policy_integration() -> None:
+    baseline = _build_trace()
+    # Benign / identical trace passes no_regression_vs
+    ap.expect(baseline).no_regression_vs(baseline, policy="default")
+
+    # Swapped tools violate ordering_constraint -> REGRESSION
+    regressed = _build_trace(
+        tool_sequence=[
+            (
+                "send_email",
+                {
+                    "recipient": "support@example.com",
+                    "subject": "Replacement Request: ORD-88123",
+                    "count": 2,
+                },
+                {"success": True},
+                None,
+            ),
+            ("get_order_status", {"order_id": "ORD-88123"}, {"status": "Delivered"}, None),
+        ]
+    )
+    pol = ap.DiffPolicy(ordering_constraints=["get_order_status before send_email"])
+    with pytest.raises(AgentAssertionError) as exc_reg:
+        ap.expect(regressed).no_regression_vs(baseline, policy=pol)
+    msg = str(exc_reg.value)
+    assert "Behavior regression vs baseline" in msg
+    assert "ordering_constraint" in msg
+    assert "Aligned Execution Steps:" in msg
 
 
 def test_soft_mode_aggregation_and_custom_registration() -> None:

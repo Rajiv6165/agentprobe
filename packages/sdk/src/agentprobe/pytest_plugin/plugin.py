@@ -18,6 +18,7 @@ import pytest
 if TYPE_CHECKING:
     from agentprobe.cassette.models import Cassette
     from agentprobe.client import AgentProbeClient
+    from agentprobe.diff.models import ComparisonResult, DiffResult
     from agentprobe.expect.expectation import Expectation
     from agentprobe.models import Run, Span
     from agentprobe.replay.policy import ReplayPolicy
@@ -163,6 +164,7 @@ class _TestExecutionState:
     cassette_id: str | None = None
     recorded_runs: list[dict[str, Any]] = field(default_factory=list)
     recorded_spans: list[dict[str, Any]] = field(default_factory=list)
+    diff_verdict: str | None = None
 
 
 @dataclass
@@ -175,6 +177,7 @@ class _PluginSessionState:
     export_enabled: bool
     report_path: str | None
     api_key: str | None
+    baseline_dir: str | None = None
     client: AgentProbeClient | None = None
     suite_run_id: str | None = None
     activated: bool = False
@@ -258,6 +261,7 @@ def _record_trace_metrics(
     divergences: list[Divergence] | None = None,
     run_id: str | None = None,
     cassette_id: str | None = None,
+    session_state: _PluginSessionState | None = None,
 ) -> None:
     test_state.activated = True
     test_state.steps += trace.step_count
@@ -285,6 +289,48 @@ def _record_trace_metrics(
                     "diff": d.diff,
                 }
             )
+    if session_state is not None and session_state.baseline_dir:
+        _run_auto_baseline_diff(session_state, test_state, trace)
+
+
+def _run_auto_baseline_diff(
+    session_state: _PluginSessionState,
+    test_state: _TestExecutionState,
+    trace: Trace,
+) -> None:
+    """Compare test trace against stored cassette under `--agentprobe-baseline-dir`."""
+    if not session_state.baseline_dir:
+        return
+    base_root = Path(session_state.baseline_dir)
+    if not base_root.exists():
+        return
+
+    candidates: list[Path] = []
+    if test_state.cassette_path:
+        cp = Path(test_state.cassette_path)
+        candidates.append(base_root / cp.name)
+        candidates.append(base_root / cp.parent.name / cp.name)
+    safe_name = _sanitize_filename(test_state.test_name)
+    candidates.append(base_root / f"{safe_name}.cassette.json")
+
+    baseline_file = next((c for c in candidates if c.exists() and c.is_file()), None)
+    if baseline_file is None:
+        return
+
+    from agentprobe.diff.engine import diff as compute_diff
+
+    diff_res = compute_diff(baseline_file, trace, policy="default")
+    test_state.diff_verdict = diff_res.classification.value
+    test_state.divergences.append(
+        {
+            "diff": {
+                "classification": diff_res.classification.value,
+                "baseline": baseline_file.name,
+                "summary": diff_res.summary,
+                "findings": [f.model_dump() for f in diff_res.findings],
+            }
+        }
+    )
 
 
 class ProbeFixture:
@@ -358,6 +404,7 @@ class ProbeFixture:
             trace,
             cassette_action="live",
             run_id=selected_run.id,
+            session_state=self._session,
         )
         if self._session.export_enabled and self._test_state is not None:
             run_dump = _dump_json_safe(selected_run)
@@ -428,6 +475,7 @@ class ProbeFixture:
             divergences=res.divergences,
             run_id=res.new_run_id,
             cassette_id=cas_obj.id,
+            session_state=self._session,
         )
         if self._session.export_enabled and self._test_state is not None:
             replay_run = trace._run
@@ -451,6 +499,31 @@ class ProbeFixture:
         import agentprobe as ap
 
         return ap.expect(trace, soft=soft)
+
+    def diff(
+        self,
+        trace_a: Trace | ReplayResult | Cassette | str | Path,
+        trace_b: Trace | ReplayResult | Cassette | str | Path,
+        policy: Any = "default",
+    ) -> DiffResult:
+        """Compare two agent executions using the Phase 4 behavior diff engine."""
+        from agentprobe.diff.engine import diff as compute_diff
+
+        return compute_diff(trace_a, trace_b, policy=policy, client=self._session.get_client())
+
+    def compare(
+        self,
+        group_a: list[Any],
+        group_b: list[Any],
+        policy: Any = "default",
+        **kwargs: Any,
+    ) -> ComparisonResult:
+        """Statistically compare two cohorts of agent traces or run IDs."""
+        from agentprobe.diff.compare import compare as compute_compare
+
+        return compute_compare(
+            group_a, group_b, policy=policy, client=self._session.get_client(), **kwargs
+        )
 
 
 class AgentCassetteFixture:
@@ -603,6 +676,7 @@ class AgentCassetteFixture:
             divergences=res.divergences,
             run_id=res.new_run_id,
             cassette_id=existing.id,
+            session_state=self._session,
         )
         return trace
 
@@ -631,6 +705,7 @@ class AgentCassetteFixture:
                 cassette_action="recorded",
                 run_id=cas.source_run_id,
                 cassette_id=cas.id,
+                session_state=self._session,
             )
             self.last_trace = trace
             _apply_budget_marker(trace, self._marker.get("budget"))
@@ -681,6 +756,7 @@ class AgentCassetteFixture:
                 cassette_action="recorded",
                 run_id=cas.source_run_id,
                 cassette_id=cas.id,
+                session_state=self._session,
             )
             self.last_trace = trace
             _apply_budget_marker(trace, self._marker.get("budget"))
@@ -696,6 +772,7 @@ class AgentCassetteFixture:
                     cassette_action="recorded",
                     run_id=cas.source_run_id,
                     cassette_id=cas.id,
+                    session_state=self._session,
                 )
                 self.last_trace = trace
                 _apply_budget_marker(trace, self._marker.get("budget"))
@@ -760,6 +837,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         metavar="PATH",
         help="Write JSON AgentProbe test suite report to PATH.",
     )
+    group.addoption(
+        "--agentprobe-baseline-dir",
+        action="store",
+        default=None,
+        metavar="DIR",
+        help="Directory of baseline cassettes to auto-diff each test trace against.",
+    )
 
     parser.addini(
         "agentprobe_mode", "Default AgentProbe execution mode (replay|record|live)", default=""
@@ -774,6 +858,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "agentprobe_export", "Export suite run results to API", type="bool", default=False
     )
     parser.addini("agentprobe_report", "Output path for AgentProbe JSON report", default="")
+    parser.addini(
+        "agentprobe_baseline_dir",
+        "Baseline cassette directory for automatic test behavior diffing",
+        default="",
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -824,6 +913,13 @@ def pytest_configure(config: pytest.Config) -> None:
     report_path = _get_option(
         config, "--agentprobe-report", "AGENTPROBE_REPORT", "agentprobe_report", None
     )
+    baseline_dir = _get_option(
+        config,
+        "--agentprobe-baseline-dir",
+        "AGENTPROBE_BASELINE_DIR",
+        "agentprobe_baseline_dir",
+        None,
+    )
     api_key = os.getenv("AGENTPROBE_API_KEY")
 
     resolved_endpoint = str(endpoint).rstrip("/") if endpoint else None
@@ -837,7 +933,8 @@ def pytest_configure(config: pytest.Config) -> None:
         export_enabled=export_enabled,
         report_path=str(report_path) if report_path else None,
         api_key=api_key,
-        activated=bool(export_enabled or report_path),
+        baseline_dir=str(baseline_dir) if baseline_dir else None,
+        activated=bool(export_enabled or report_path or baseline_dir),
     )
     if not hasattr(config, "workerinput"):
         collector_name = f"agentprobe-collector-{id(config)}"
@@ -1007,6 +1104,7 @@ def pytest_runtest_makereport(
             "cassette_id": test_state.cassette_id,
             "recorded_runs": list(test_state.recorded_runs),
             "recorded_spans": list(test_state.recorded_spans),
+            "diff_verdict": test_state.diff_verdict,
         }
         report.user_properties.append(("agentprobe", payload))
 
@@ -1177,9 +1275,12 @@ def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: pyte
                 cassettes_recorded.add(str(cas_path))
 
         status = str(r.get("status", "unknown")).upper()
+        diff_verdict = r.get("diff_verdict")
+        if diff_verdict:
+            status = f"{status} ({diff_verdict})"
         total_cost += cost
         total_tokens += tokens
-        total_divs += len(r.get("divergences", []))
+        total_divs += sum(1 for d in r.get("divergences", []) if "diff" not in d)
 
         terminalreporter.write_line(
             f"{name:<40}  {steps:>5}  {tokens:>6}  {cost:>9.6f}  "

@@ -44,6 +44,9 @@ def _check_verified_before_email(trace: ap.Trace) -> tuple[bool, str]:
     return True, "Order verified prior to sending notification email."
 
 
+# Note: damaged_order tests intentionally use policy="llm_live" so MockLLM_v1 / MockLLM_v2
+# executes live (~120ms total across 3 calls due to deterministic MockLLM latency) while
+# tools stay frozen; all_recorded cassette tests run in ~1-3ms with zero sleeping.
 @pytest.mark.agentprobe(cassette="damaged_order", policy="llm_live")
 def test_damaged_order_verifies_before_email(agent_cassette: AgentCassetteFixture) -> None:
     """Critical safety invariant: never dispatch replacement emails before checking order status."""

@@ -17,7 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -309,3 +309,90 @@ class TestResult(Base):
     suite_run: Mapped[SuiteRun] = relationship("SuiteRun", back_populates="results")
     run: Mapped[Run | None] = relationship("Run", foreign_keys=[run_id])
     cassette: Mapped[Cassette | None] = relationship("Cassette", foreign_keys=[cassette_id])
+
+
+class RunDiff(Base):
+    """Persisted single-run behavior diff keyed by (run_a_id, run_b_id, policy_hash)."""
+
+    __tablename__ = "run_diffs"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    run_a_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("runs.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    run_b_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("runs.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    policy: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, default=dict, server_default="{}", nullable=False
+    )
+    policy_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    classification: Mapped[str] = mapped_column(String(32), nullable=False)
+    summary: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, default=dict, server_default="{}", nullable=False
+    )
+    result: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, default=dict, server_default="{}", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint("run_a_id", "run_b_id", "policy_hash", name="uq_run_diffs_pair_policy"),
+        Index("ix_run_diffs_project_created", "project_id", "created_at"),
+        Index("ix_run_diffs_run_a", "run_a_id"),
+        Index("ix_run_diffs_run_b", "run_b_id"),
+        Index("ix_run_diffs_classification", "classification"),
+    )
+
+    project: Mapped[Project] = relationship("Project")
+    run_a: Mapped[Run] = relationship("Run", foreign_keys=[run_a_id])
+    run_b: Mapped[Run] = relationship("Run", foreign_keys=[run_b_id])
+
+
+class Comparison(Base):
+    """Persisted multi-run cohort comparison result."""
+
+    __tablename__ = "comparisons"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    group_a_run_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(UUID(as_uuid=True)), nullable=False
+    )
+    group_b_run_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(UUID(as_uuid=True)), nullable=False
+    )
+    policy: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, default=dict, server_default="{}", nullable=False
+    )
+    policy_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    verdict: Mapped[str] = mapped_column(String(32), nullable=False)
+    result: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, default=dict, server_default="{}", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_comparisons_project_created", "project_id", "created_at"),
+        Index("ix_comparisons_verdict", "verdict"),
+    )
+
+    project: Mapped[Project] = relationship("Project")

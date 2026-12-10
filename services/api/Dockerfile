@@ -11,15 +11,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Install python dependencies
-COPY pyproject.toml .
+# Install python dependencies (including shared agentprobe SDK for diff/comparison logic)
+COPY packages/sdk /tmp/sdk
+COPY services/api/pyproject.toml .
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir .
+    pip install --no-cache-dir /tmp/sdk && \
+    pip install --no-cache-dir . && \
+    rm -rf /tmp/sdk
 
 # Copy application source code and migrations
-COPY app ./app
-COPY alembic ./alembic
-COPY alembic.ini .
+COPY services/api/app ./app
+COPY services/api/alembic ./alembic
+COPY services/api/alembic.ini .
 
 # Change ownership to non-root user
 RUN chown -R appuser:appgroup /app

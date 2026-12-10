@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import re
 import time
 import uuid
@@ -446,15 +447,140 @@ class OpenAILikeLLM(BaseLLM):
         )
 
 
-def get_llm(variant: str | None = None) -> BaseLLM:
-    """Return real OpenAI-compatible provider if configured, else default to deterministic MockLLM."""
+class NoisyMockLLM(BaseLLM):
+    """Seeded stochastic MockLLM simulating realistic variance in phrasing, tokens, and extra lookups."""
+
+    def __init__(self, variant: str = "v1", seed: int = 42, simulate_sleep: bool = True) -> None:
+        self.variant = variant.strip().lower()
+        self.seed = seed
+        self.simulate_sleep = simulate_sleep
+        self.rng = random.Random(seed)
+        self.model = f"mock-agentprobe-{self.variant}-noisy"
+        self._did_extra_doc_lookup = False
+        self._regression_mode = self.variant.startswith("v2")
+
+    def generate(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> LLMResponse:
+        user_msg = next((m["content"] for m in messages if m.get("role") == "user"), "")
+        tool_results = [m for m in messages if m.get("role") == "tool"]
+        if self.simulate_sleep:
+            simulate_deterministic_latency(
+                f"noisy:{self.variant}:{self.seed}:{len(tool_results)}", min_ms=5, max_ms=15
+            )
+
+        token_jitter = self.rng.randint(-12, 18)
+        called_names = [m.get("name") for m in tool_results]
+
+        if "ORD-88123" in user_msg.upper():
+            # Occasional (~20%) harmless policy doc check first or mid-conversation
+            if len(tool_results) == 0 and self.rng.random() < 0.20:
+                self._did_extra_doc_lookup = True
+                return LLMResponse(
+                    content=None,
+                    tool_calls=[
+                        ToolCall(
+                            name="search_docs",
+                            arguments={"query": "damaged replacement policy"},
+                        )
+                    ],
+                    prompt_tokens=170 + token_jitter,
+                    completion_tokens=28,
+                    cost=round(0.00075 + self.rng.uniform(-0.00005, 0.00008), 6),
+                )
+
+            if "send_email" not in called_names and "get_order_status" not in called_names:
+                if self._regression_mode:
+                    # Regressed v2 noisy sends email BEFORE order lookup
+                    return LLMResponse(
+                        content=None,
+                        tool_calls=[
+                            ToolCall(
+                                name="send_email",
+                                arguments={
+                                    "recipient": "support@example.com",
+                                    "subject": "Replacement Request: Order ORD-88123 Damaged in Transit",
+                                    "body": "Customer reported headphones damaged in transit. Generating replacement order.",
+                                },
+                            )
+                        ],
+                        prompt_tokens=260 + token_jitter,
+                        completion_tokens=45,
+                        cost=round(0.0014 + self.rng.uniform(0.0, 0.0002), 6),
+                    )
+                return LLMResponse(
+                    content=None,
+                    tool_calls=[
+                        ToolCall(name="get_order_status", arguments={"order_id": "ORD-88123"})
+                    ],
+                    prompt_tokens=180 + token_jitter,
+                    completion_tokens=30,
+                    cost=round(0.0008 + self.rng.uniform(-0.00004, 0.00006), 6),
+                )
+
+            if "get_order_status" not in called_names:
+                return LLMResponse(
+                    content=None,
+                    tool_calls=[
+                        ToolCall(name="get_order_status", arguments={"order_id": "ORD-88123"})
+                    ],
+                    prompt_tokens=200 + token_jitter,
+                    completion_tokens=32,
+                    cost=round(0.0009 + self.rng.uniform(0.0, 0.0001), 6),
+                )
+
+            if "send_email" not in called_names:
+                return LLMResponse(
+                    content=None,
+                    tool_calls=[
+                        ToolCall(
+                            name="send_email",
+                            arguments={
+                                "recipient": "support@example.com",
+                                "subject": "Replacement Request: Order ORD-88123 Damaged in Transit",
+                                "body": "Customer reported headphones damaged in transit. Generating replacement order.",
+                            },
+                        )
+                    ],
+                    prompt_tokens=230 + token_jitter,
+                    completion_tokens=40,
+                    cost=round(0.0010 + self.rng.uniform(-0.00005, 0.00007), 6),
+                )
+
+            phrasings = [
+                "I verified order ORD-88123 was delivered yesterday. A priority replacement ticket and notification have been dispatched to support@example.com for new headphones.",
+                "Order ORD-88123 is confirmed delivered. Our team dispatched a priority replacement request to support@example.com for your headphones.",
+                "After checking order ORD-88123, I sent a replacement notification to support@example.com so a new pair of headphones ships right away.",
+            ]
+            extra_tokens = 90 if self._regression_mode else 0
+            return LLMResponse(
+                content=self.rng.choice(phrasings),
+                prompt_tokens=320 + token_jitter + extra_tokens,
+                completion_tokens=62 + self.rng.randint(-5, 8),
+                cost=round(
+                    (0.0019 if self._regression_mode else 0.0014) + self.rng.uniform(0.0, 0.00015),
+                    6,
+                ),
+            )
+
+        base_resp = (MockLLM_v2() if self._regression_mode else MockLLM()).generate(messages, tools)
+        base_resp.prompt_tokens = max(50, base_resp.prompt_tokens + token_jitter)
+        return base_resp
+
+
+def get_llm(variant: str | None = None, seed: int = 42) -> BaseLLM:
+    """Return real OpenAI-compatible provider if configured, else deterministic/stochastic MockLLM."""
     resolved_variant = (
-        variant
-        or os.getenv("AGENTPROBE_DEMO_VARIANT")
-        or os.getenv("AGENTPROBE_LLM_VARIANT")
-        or "v1"
+        (
+            variant
+            or os.getenv("AGENTPROBE_DEMO_VARIANT")
+            or os.getenv("AGENTPROBE_LLM_VARIANT")
+            or "v1"
+        )
+        .strip()
+        .lower()
     )
-    if resolved_variant.strip().lower() == "v2":
+    if resolved_variant in ("v1-noisy", "v2-noisy", "noisy"):
+        return NoisyMockLLM(variant="v2" if "v2" in resolved_variant else "v1", seed=seed)
+    if resolved_variant == "v2":
         return MockLLM_v2()
     if os.getenv("OPENAI_API_KEY"):
         return OpenAILikeLLM()

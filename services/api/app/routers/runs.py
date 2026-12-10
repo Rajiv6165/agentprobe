@@ -12,6 +12,7 @@ from app.db import get_db
 from app.schemas import RunListResponse, RunResponse, SpanResponse, SpanTreeNode
 from app.services.auth import verify_api_key
 from app.services.run_service import (
+    delete_run,
     get_run_by_id,
     get_run_spans,
     get_run_tree,
@@ -110,3 +111,21 @@ async def get_tree(
             detail={"code": "RUN_NOT_FOUND", "message": f"Run {run_id} not found"},
         )
     return await get_run_tree(db, run_id)
+
+
+@router.delete(
+    "/{run_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a run and cascade-remove its spans and diffs",
+)
+async def remove_run(
+    run_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Hard-delete a run, cascading to spans and run_diffs while cleaning stale comparisons."""
+    deleted = await delete_run(db, run_id)
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "RUN_NOT_FOUND", "message": f"Run {run_id} not found"},
+        )

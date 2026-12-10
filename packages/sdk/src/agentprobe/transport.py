@@ -65,23 +65,25 @@ def redact_secrets(
                 res = pattern.sub(r"\1[REDACTED]", res)
             return res
 
-        seen.add(val_id)
+        if isinstance(val, (dict, list, tuple)):
+            seen.add(val_id)
+            try:
+                if isinstance(val, dict):
+                    scrubbed_dict: dict[str, Any] = {}
+                    for k, v in val.items():
+                        k_str = str(k).lower()
+                        is_sensitive = k_str not in NON_SENSITIVE_KEY_NAMES and any(
+                            secret_term in k_str for secret_term in SENSITIVE_KEY_NAMES
+                        )
+                        if is_sensitive:
+                            scrubbed_dict[k] = "[REDACTED]"
+                        else:
+                            scrubbed_dict[k] = _scrub(v)
+                    return scrubbed_dict
 
-        if isinstance(val, dict):
-            scrubbed_dict: dict[str, Any] = {}
-            for k, v in val.items():
-                k_str = str(k).lower()
-                is_sensitive = k_str not in NON_SENSITIVE_KEY_NAMES and any(
-                    secret_term in k_str for secret_term in SENSITIVE_KEY_NAMES
-                )
-                if is_sensitive:
-                    scrubbed_dict[k] = "[REDACTED]"
-                else:
-                    scrubbed_dict[k] = _scrub(v)
-            return scrubbed_dict
-
-        if isinstance(val, (list, tuple)):
-            return [_scrub(item) for item in val]
+                return [_scrub(item) for item in val]
+            finally:
+                seen.discard(val_id)
 
         return val
 
@@ -105,7 +107,6 @@ def sanitize_and_truncate(
         if obj_id in seen:
             return "<CircularReference>"
         seen.add(obj_id)
-
         try:
             if isinstance(obj, BaseModel):
                 return obj.model_dump(mode="json")
@@ -124,6 +125,8 @@ def sanitize_and_truncate(
             return re.sub(r" at 0x[0-9a-fA-F]+", "", str(obj))
         except Exception:
             return re.sub(r" at 0x[0-9a-fA-F]+", "", repr(obj))
+        finally:
+            seen.discard(obj_id)
 
     converted = _convert(redacted)
 

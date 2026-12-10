@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.config import settings
-from app.routers import cassettes, health, ingest, projects, runs, suites
+from app.routers import cassettes, diffs, health, ingest, projects, runs, suites
 
 
 class JsonFormatter(logging.Formatter):
@@ -155,3 +155,4 @@ app.include_router(projects.router)
 app.include_router(runs.router)
 app.include_router(cassettes.router)
 app.include_router(suites.router)
+app.include_router(diffs.router)

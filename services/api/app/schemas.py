@@ -351,3 +351,82 @@ class TestHistoryResponse(BaseModel):
 
     test_name: str
     entries: list[TestHistoryEntry] = Field(default_factory=list)
+
+
+# --- Phase 4 Behavior Diff & Comparison Schemas ---
+
+
+class RunDiffCreateRequest(BaseModel):
+    """Request to compute (or retrieve cached) single-run behavior diff."""
+
+    run_a_id: uuid.UUID
+    run_b_id: uuid.UUID
+    policy: str | dict[str, Any] | None = Field(
+        default=None, description="Policy preset name ('strict'|'default'|'lenient') or inline dict"
+    )
+
+
+class RunDiffResponse(BaseModel):
+    """Persisted single-run behavior diff record."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    project_id: uuid.UUID
+    project_name: str | None = None
+    run_a_id: uuid.UUID
+    run_b_id: uuid.UUID
+    policy_hash: str
+    classification: str
+    summary: dict[str, Any] = Field(default_factory=dict)
+    policy: dict[str, Any] = Field(default_factory=dict)
+    result: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class RunDiffListResponse(BaseModel):
+    """Cursor-paginated list of persisted single-run diffs."""
+
+    diffs: list[RunDiffResponse]
+    next_cursor: str | None = None
+    has_more: bool = False
+
+
+class ComparisonCreateRequest(BaseModel):
+    """Request to statistically compare two groups of persisted runs."""
+
+    name: str = Field(default="cohort-comparison", min_length=1, max_length=255)
+    group_a_run_ids: list[uuid.UUID] = Field(..., min_length=1)
+    group_b_run_ids: list[uuid.UUID] = Field(..., min_length=1)
+    policy: str | dict[str, Any] | None = Field(default=None)
+    alpha: float = Field(default=0.05, gt=0.0, lt=1.0)
+    iterations: int = Field(default=2000, ge=100, le=10000)
+    seed: int = Field(default=42)
+    label_a: str = Field(default="baseline", min_length=1, max_length=64)
+    label_b: str = Field(default="candidate", min_length=1, max_length=64)
+
+
+class ComparisonResponse(BaseModel):
+    """Persisted multi-run comparison record."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    project_id: uuid.UUID
+    project_name: str | None = None
+    name: str
+    group_a_run_ids: list[uuid.UUID]
+    group_b_run_ids: list[uuid.UUID]
+    policy_hash: str
+    verdict: str
+    policy: dict[str, Any] = Field(default_factory=dict)
+    result: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class ComparisonListResponse(BaseModel):
+    """Cursor-paginated list of persisted multi-run comparisons."""
+
+    comparisons: list[ComparisonResponse]
+    next_cursor: str | None = None
+    has_more: bool = False

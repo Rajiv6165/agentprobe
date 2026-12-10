@@ -10,6 +10,7 @@ Walks through a complete production test scenario:
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -35,6 +36,13 @@ QUESTION = (
 )
 
 
+def _rel(p: Path) -> str:
+    try:
+        return Path(os.path.relpath(p.resolve(), Path.cwd().resolve())).as_posix()
+    except ValueError:
+        return p.name
+
+
 def print_banner(title: str) -> None:
     print("\n" + "=" * 80)
     print(f" {title}")
@@ -58,7 +66,7 @@ def part_a_record() -> Cassette:
 
     print(f'\n✔ Live agent completed: "{output}"')
     print(
-        f"✔ Saved portable cassette to {CASSETTE_FILE} ({len(cassette.interactions)} interaction steps)"
+        f"✔ Saved portable cassette to {_rel(CASSETTE_FILE)} ({len(cassette.interactions)} interaction steps)"
     )
     print("\nRecorded Interactions:")
     for i in cassette.interactions:
@@ -82,10 +90,17 @@ def part_b_deterministic_replay(cassette: Cassette) -> None:
     )
 
     print(f'\nAgent Output: "{result.output}"')
+    print(f"✔ Matcher:             {result.matcher_name}")
     print(f"✔ Matched Steps:       {result.matched_count}")
     print(f"✔ Live Executions:     {result.live_count} (zero network/compute overhead)")
+    print(f"✔ Mocked Steps:        {result.mocked_count}")
     print(f"✔ Divergences:         {len(result.divergences)}")
+    print(f"✔ Order Changes:       {len(result.order_changes)}")
     print(f"✔ Unconsumed Steps:    {len(result.unconsumed)}")
+    print(
+        f"✔ Accounting Check:    {result.matched_count} + {result.live_count} + "
+        f"{result.mocked_count} + {len(result.unconsumed)} = {len(cassette.interactions)} recorded"
+    )
     print("✔ Status:              DETERMINISTIC MATCH (All interactions replayed exactly)")
 
 
@@ -96,7 +111,7 @@ def part_c_and_d_detect_regression(cassette: Cassette) -> None:
     print(
         "Regression bug: Agent attempts to dispatch confirmation email BEFORE verifying order status."
     )
-    print("\nRunning replay with policy: llm_live_tools_recorded")
+    print("\nRunning replay with policy: llm_live_tools_recorded | matcher: sequential")
     print("  -> LLM runs live with new v2 prompt logic")
     print("  -> Backend databases and email tools remain frozen from cassette\n")
 
@@ -119,27 +134,41 @@ def part_c_and_d_detect_regression(cassette: Cassette) -> None:
         print("🚨 REGRESSION DETECTED!")
         print("-" * 80)
         div = e.divergence
-        print(f"Divergence at Step #{div.index}:")
-        print(f"  Type:                {div.kind.upper()} ('{div.name}')")
-        print(f"  Expected Fingerprint: {div.expected_fingerprint}")
-        print(f"  Actual Fingerprint:   {div.actual_fingerprint}")
+        lead = div.message or f"Divergence at step #{div.index} ({div.kind}: '{div.name}')"
+        print(lead)
+        exp_fp = f"{div.expected_fingerprint[:12]}..." if div.expected_fingerprint else "<None>"
+        print(f"  Step:                 #{div.index} ({div.kind}: '{div.name}')")
+        print(f"  Expected Fingerprint: {exp_fp}")
+        print(f"  Actual Fingerprint:   {div.actual_fingerprint[:12]}...")
         if div.diff:
             print("\nStructured Request Difference:")
             for line in div.diff.splitlines():
-                if line.startswith("+"):
-                    print(f"  \033[92m{line}\033[0m")
-                elif line.startswith("-"):
-                    print(f"  \033[91m{line}\033[0m")
-                else:
-                    print(f"  {line}")
+                print(f"  {line}")
 
         if e.nearest_interactions:
             print("\nClosest Recorded Interactions in Cassette:")
             for near in e.nearest_interactions:
-                print(f"  - Step #{near.index} ({near.kind}: '{near.name}')")
+                print(
+                    f"  - Step #{near.index} ({near.kind}: '{near.name}') "
+                    f"fp={near.request_fingerprint[:12]}..."
+                )
 
         print("-" * 80)
         print("✔ Regression successfully caught before deploying to production!")
+
+    print("\nRunning replay with policy: llm_live_tools_recorded | matcher: fingerprint")
+    fp_res = replay(
+        run_regressed_agent,
+        cassette,
+        policy=ReplayPolicy.llm_live_tools_recorded(),
+        matcher="fingerprint",
+        on_miss="error",
+    )
+    for oc in fp_res.order_changes:
+        print(
+            f"  ⚠ ORDER CHANGE [{oc.kind} '{oc.name}']: recorded step #{oc.recorded_index}, "
+            f"called at step #{oc.actual_index} (fp={oc.fingerprint[:12]}...)"
+        )
 
 
 def main() -> None:

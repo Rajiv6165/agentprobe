@@ -163,10 +163,28 @@ def test_trace_accessors_and_views() -> None:
 
 def test_trace_render_and_highlighting() -> None:
     run, spans = _sample_spans()
+    # Inject a realistic LLM client arg list to ensure <LLMClient> is omitted
+    for sp in spans:
+        if sp.type == SpanType.LLM:
+            sp.input = {
+                "args": [
+                    "<LLMClient>",
+                    [
+                        {"role": "system", "content": "Be helpful."},
+                        {"role": "user", "content": "Order ORD-123 damaged in transit"},
+                    ],
+                    [{"type": "function", "function": {"name": "get_order_status"}}],
+                ],
+                "kwargs": {},
+            }
+
     trace = Trace.from_run(run, spans)
     rendered = trace.render(highlight_steps={3})
 
     assert "generate_completion" in rendered
+    assert "<LLMClient>" not in rendered
+    assert "gpt-4o | user: Order ORD-123" in rendered
+    assert "order_id='ORD-123'" in rendered
     assert "get_order_status" in rendered
     assert "send_email" in rendered
     assert ">>>   3" in rendered

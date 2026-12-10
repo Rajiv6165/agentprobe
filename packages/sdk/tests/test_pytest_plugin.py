@@ -525,3 +525,60 @@ def test_plugin_export_lifecycle_and_resilience(
         "--agentprobe-endpoint=http://broken",
     )
     res_broken.assert_outcomes(passed=1)
+
+
+def test_probe_diff_compare_and_baseline_dir_option(pytester: pytest.Pytester) -> None:
+    baseline_dir = pytester.path / "baselines"
+    baseline_dir.mkdir()
+    report_path = pytester.path / "baseline_report.json"
+
+    pytester.makepyfile(
+        test_diff_plugin="""
+        import agentprobe as ap
+        from agentprobe.diff import DiffClassification, ComparisonVerdict
+
+        ap.init(project="diff-plugin", exporter="none")
+
+        @ap.trace_tool(name="step_a")
+        def step_a(x: str) -> str:
+            return f"res:{x}"
+
+        @ap.trace_agent(name="diff_bot")
+        def diff_bot(x: str) -> str:
+            return step_a(x)
+
+        def test_diff_and_compare_helpers(probe):
+            t1 = probe.run(diff_bot, "v1")
+            t2 = probe.run(diff_bot, "v1")
+            res = probe.diff(t1, t2)
+            assert res.classification in (DiffClassification.IDENTICAL, DiffClassification.BENIGN)
+            cmp_res = probe.compare([t1, t1], [t2, t2])
+            assert cmp_res.verdict == ComparisonVerdict.INSUFFICIENT_DATA
+        """
+    )
+
+    # Record a matching baseline cassette under baselines/test_diff_and_compare_helpers.cassette.json
+    import agentprobe as ap_mod
+    from agentprobe.cassette import Cassette
+
+    @ap_mod.trace_tool(name="step_a")
+    def _rec_step(x: str) -> str:
+        return f"res:{x}"
+
+    @ap_mod.trace_agent(name="diff_bot")
+    def _rec_bot(x: str) -> str:
+        return _rec_step(x)
+
+    _, base_cas = Cassette.record(_rec_bot, "v1")
+    base_cas.save(baseline_dir / "test_diff_and_compare_helpers.cassette.json")
+
+    res = pytester.runpytest(
+        *_plugin_args(),
+        f"--agentprobe-baseline-dir={baseline_dir}",
+        f"--agentprobe-report={report_path}",
+    )
+    res.assert_outcomes(passed=1)
+    assert "PASSED (" in res.stdout.str()
+    data = json.loads(report_path.read_text(encoding="utf-8"))
+    divs = data["tests"][0]["divergences"]
+    assert any("diff" in d for d in divs)

@@ -11,6 +11,32 @@ from agentprobe.cassette.models import Interaction
 from agentprobe.replay.trace import Trace
 
 
+def _trunc_fp(fp: str | None, length: int = 12) -> str:
+    if not fp:
+        return "<None>"
+    return f"{fp[:length]}..." if len(fp) > length else fp
+
+
+@dataclass
+class OrderChange:
+    """Structured record when a call matches by fingerprint at a different position than recorded."""
+
+    kind: str
+    name: str
+    recorded_index: int
+    actual_index: int
+    fingerprint: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "name": self.name,
+            "recorded_index": self.recorded_index,
+            "actual_index": self.actual_index,
+            "fingerprint": self.fingerprint,
+        }
+
+
 @dataclass
 class Divergence:
     """Record of an execution divergence during replay where actual behavior did not match the cassette."""
@@ -24,6 +50,9 @@ class Divergence:
     expected_request: Any = None
     actual_request: Any = None
     diff: str | None = None
+    expected_kind: str | None = None
+    expected_name: str | None = None
+    message: str = ""
 
 
 class ReplayMismatchError(RuntimeError):
@@ -37,11 +66,25 @@ class ReplayMismatchError(RuntimeError):
         self.divergence = divergence
         self.nearest_interactions = nearest_interactions or []
 
+        headline = divergence.message
+        if not headline:
+            if divergence.expected_name:
+                headline = (
+                    f"At step #{divergence.index}, expected {divergence.expected_kind or divergence.kind} "
+                    f"'{divergence.expected_name}', but agent called {divergence.kind} '{divergence.name}'."
+                )
+            else:
+                headline = (
+                    f"At step #{divergence.index}, unexpected {divergence.kind} '{divergence.name}' "
+                    "did not match any recorded interaction."
+                )
+
         # Build clean, human-readable diff message
         lines: list[str] = [
-            f"AgentProbe Replay Divergence at step #{divergence.index} ({divergence.kind}: '{divergence.name}'):",
-            f"  Expected fingerprint: {divergence.expected_fingerprint or '<None>'}",
-            f"  Actual fingerprint:   {divergence.actual_fingerprint}",
+            headline,
+            f"  Step #{divergence.index} ({divergence.kind}: '{divergence.name}')",
+            f"  Expected fingerprint: {_trunc_fp(divergence.expected_fingerprint)}",
+            f"  Actual fingerprint:   {_trunc_fp(divergence.actual_fingerprint)}",
         ]
 
         if divergence.diff:
@@ -53,7 +96,7 @@ class ReplayMismatchError(RuntimeError):
             lines.append("  Closest recorded interactions in cassette:")
             for ni in self.nearest_interactions[:3]:
                 lines.append(
-                    f"    - Step #{ni.index} ({ni.kind}: '{ni.name}'): fingerprint={ni.request_fingerprint[:12]}..."
+                    f"    - Step #{ni.index} ({ni.kind}: '{ni.name}'): fingerprint={_trunc_fp(ni.request_fingerprint)}"
                 )
 
         super().__init__("\n".join(lines))
@@ -94,6 +137,8 @@ class ReplayResult:
     mocked_count: int = 0
     redaction_warnings: int = 0
     new_run_id: str = ""
+    matcher_name: str = "fingerprint"
+    order_changes: list[OrderChange] = field(default_factory=list)
 
     @property
     def has_divergence(self) -> bool:
@@ -104,25 +149,35 @@ class ReplayResult:
         """Format a human-readable summary table of the replay outcome."""
         lines: list[str] = [
             "=" * 70,
-            " AgentProbe Replay Summary",
+            f" AgentProbe Replay Summary (matcher: {self.matcher_name})",
             "=" * 70,
             f"  Run ID:              {self.new_run_id}",
+            f"  Matcher:             {self.matcher_name}",
             f"  Matched Steps:       {self.matched_count}",
             f"  Live Executions:     {self.live_count}",
             f"  Mocked Overrides:    {self.mocked_count}",
             f"  Redaction Warnings:  {self.redaction_warnings}",
             f"  Divergences:         {len(self.divergences)}",
+            f"  Order Changes:       {len(self.order_changes)}",
             f"  Unconsumed Steps:    {len(self.unconsumed)}",
             f"  Total Trace Steps:   {len(self.trace.steps)}",
             "-" * 70,
         ]
 
+        if self.order_changes:
+            lines.append("  Order Changes:")
+            for oc in self.order_changes:
+                lines.append(
+                    f"    * ORDER CHANGE [{oc.kind}] '{oc.name}' "
+                    f"(recorded #{oc.recorded_index}, actual #{oc.actual_index}) "
+                    f"fp={_trunc_fp(oc.fingerprint)}"
+                )
+
         if self.divergences:
             lines.append("  Detected Divergences:")
             for d in self.divergences:
-                lines.append(
-                    f"    * Step #{d.index} [{d.kind}] '{d.name}' -> resolution: {d.resolution}"
-                )
+                lead = d.message or f"Step #{d.index} [{d.kind}] '{d.name}'"
+                lines.append(f"    * {lead} (resolution: {d.resolution})")
 
         if self.unconsumed:
             lines.append("  Unconsumed Recorded Interactions (skipped by agent):")

@@ -6,6 +6,7 @@ from agentprobe.replay.engine import areplay, replay
 from agentprobe.replay.policy import Live, Mock, ReplayPolicy
 from agentprobe.replay.result import (
     Divergence,
+    OrderChange,
     ReplayMismatchError,
     ReplayResult,
 )
@@ -22,6 +23,7 @@ __all__ = [
     "LLMCall",
     "Live",
     "Mock",
+    "OrderChange",
     "ReplayMismatchError",
     "ReplayPolicy",
     "ReplayResult",

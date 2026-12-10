@@ -195,6 +195,7 @@ class Expectation:
         self._failures: list[AssertionFailure] = _collector if _collector is not None else []
         self._owns_collector = _collector is None
         self.last_divergence: Divergence | None = None
+        self.last_diff: Any = None
 
     @property
     def trace(self) -> Trace:
@@ -988,6 +989,57 @@ class Expectation:
             )
 
         self._record_pass("matches_baseline", f"Matched baseline across {common_len} tool call(s)")
+        return self
+
+    def no_regression_vs(
+        self,
+        baseline: Trace | Cassette | str | Any,
+        policy: Any = "default",
+        ignore: list[str] | None = None,
+    ) -> Expectation:
+        """Compare this trace against `baseline` using the Phase 4 behavior diff engine.
+
+        Unlike `matches_baseline()` (which performs strict positional tool-call equality),
+        `no_regression_vs()` uses sequence alignment, reorder detection, lexical output
+        similarity, metric tolerances, and policy rules. Fails only when the classification
+        is `REGRESSION`.
+        """
+        from agentprobe.diff.engine import diff as compute_diff
+        from agentprobe.diff.models import DiffClassification
+        from agentprobe.diff.policy import resolve_policy
+
+        pol = resolve_policy(policy)
+        if ignore:
+            merged = sorted(set(pol.ignore_keys) | set(ignore))
+            pol = pol.__class__(**{**pol.to_dict(), "ignore_keys": merged})
+
+        diff_res = compute_diff(baseline, self._trace, policy=pol)
+        self.last_diff = diff_res
+
+        if diff_res.classification == DiffClassification.REGRESSION:
+            reg_findings = [f for f in diff_res.findings if f.severity == "regression"]
+            step_indices = sorted(
+                {f.step_index_b for f in reg_findings if f.step_index_b is not None}
+            )
+            primary_msg = (
+                reg_findings[0].message
+                if reg_findings
+                else "Candidate trace classified as REGRESSION against baseline."
+            )
+            rules = [f.rule for f in reg_findings]
+            return self._record_failure(
+                name="no_regression_vs",
+                message=f"Behavior regression vs baseline ({', '.join(rules)}): {primary_msg}",
+                expected=f"classification != REGRESSION (policy={pol.name})",
+                actual=f"{diff_res.classification.value} ({len(reg_findings)} regression finding(s))",
+                step_indices=step_indices,
+                details=diff_res.to_text(color=False),
+            )
+
+        self._record_pass(
+            "no_regression_vs",
+            f"No regression vs baseline (classification={diff_res.classification.value})",
+        )
         return self
 
     # --- Custom Registered Assertion Dispatch ---

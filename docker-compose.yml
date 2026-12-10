@@ -20,8 +20,8 @@ services:
 
   api:
     build:
-      context: ./services/api
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/api/Dockerfile
     container_name: agentprobe-api
     restart: unless-stopped
     depends_on:

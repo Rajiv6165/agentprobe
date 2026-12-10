@@ -12,6 +12,7 @@ from agentprobe.replay.matcher import BaseMatcher, create_matcher
 from agentprobe.replay.policy import Live, Mock, ReplayPolicy
 from agentprobe.replay.result import (
     Divergence,
+    OrderChange,
     ReplayMismatchError,
     compute_readable_diff,
 )
@@ -68,12 +69,16 @@ class ReplaySession:
 
         if isinstance(matcher, BaseMatcher):
             self.matcher = matcher
+            self.matcher_name = getattr(matcher, "strategy_name", type(matcher).__name__)
         elif isinstance(matcher, str):
             self.matcher = create_matcher(cassette, matcher, policy=self.policy)
+            self.matcher_name = matcher.lower().strip()
         else:
             self.matcher = create_matcher(cassette, "fingerprint", policy=self.policy)
+            self.matcher_name = "fingerprint"
 
         self.divergences: list[Divergence] = []
+        self.order_changes: list[OrderChange] = []
         self.matched_count: int = 0
         self.live_count: int = 0
         self.mocked_count: int = 0
@@ -91,11 +96,13 @@ class ReplaySession:
         Returns:
             Tuple of (resolution: "recorded" | "live" | "mock" | "skip", payload: Any)
         """
+        step_index = self.step_counter
         self.step_counter += 1
 
         # 1. Per-name overrides win over per-kind policies
         if name in self.overrides:
             override_val = self.overrides[name]
+            self.matcher.consume_override_slot(kind, name)
             if isinstance(override_val, Live) or override_val == "live":
                 self.live_count += 1
                 return "live", None
@@ -123,7 +130,18 @@ class ReplaySession:
         )
 
         if matched is not None:
+            if self.matcher.detect_out_of_order(matched, step_index):
+                self.order_changes.append(
+                    OrderChange(
+                        kind=kind,
+                        name=name,
+                        recorded_index=matched.index,
+                        actual_index=step_index,
+                        fingerprint=fingerprint,
+                    )
+                )
             self.matched_count += 1
+            self.matched_count += self.matcher.consume_recorded_children(matched.index)
             if matched.redacted:
                 self.redaction_warnings += 1
             return "recorded", matched
@@ -131,14 +149,31 @@ class ReplaySession:
         # 4. Miss handling
         expected_fp = nearest.request_fingerprint if nearest else None
         expected_req = nearest.request if nearest else None
-        diff_str = (
-            compute_readable_diff(expected_req, request)
-            if nearest is not None
-            else "No interaction found in cassette."
-        )
+        expected_kind = nearest.kind if nearest else None
+        expected_name = nearest.name if nearest else None
+        same_call = nearest is not None and nearest.kind == kind and nearest.name == name
+
+        diff_str = compute_readable_diff(expected_req, request) if same_call else None
+
+        if nearest is not None:
+            if same_call:
+                message = (
+                    f"At step #{step_index}, {kind} '{name}' was called with different "
+                    f"arguments than recorded step #{nearest.index}."
+                )
+            else:
+                message = (
+                    f"At step #{step_index}, expected {nearest.kind} '{nearest.name}' "
+                    f"(recorded step #{nearest.index}), but agent called {kind} '{name}'."
+                )
+        else:
+            message = (
+                f"At step #{step_index}, unexpected {kind} '{name}' "
+                "did not match any recorded interaction."
+            )
 
         divergence = Divergence(
-            index=self.step_counter,
+            index=step_index,
             kind=kind,
             name=name,
             expected_fingerprint=expected_fp,
@@ -147,6 +182,9 @@ class ReplaySession:
             expected_request=expected_req,
             actual_request=request,
             diff=diff_str,
+            expected_kind=expected_kind,
+            expected_name=expected_name,
+            message=message,
         )
         self.divergences.append(divergence)
 

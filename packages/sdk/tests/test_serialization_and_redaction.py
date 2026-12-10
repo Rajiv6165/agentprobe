@@ -99,3 +99,19 @@ def test_custom_redaction_hooks() -> None:
     sanitized = redact_secrets(payload, config)
     assert sanitized["cc"] == "4111-XXXX-XXXX-XXXX"
     assert sanitized["safe"] == "hello"
+
+
+def test_shared_object_references_not_treated_as_circular() -> None:
+    from datetime import datetime, timezone
+
+    shared_dt = datetime(2026, 3, 1, 12, 0, 0, tzinfo=timezone.utc)
+    shared_tags: list[str] = ["demo"]
+    batch = [
+        {"started_at": shared_dt, "tags": shared_tags},
+        {"started_at": shared_dt, "tags": shared_tags},
+    ]
+    sanitized = sanitize_and_truncate(batch, AgentProbeConfig(redact_secrets=True))
+    assert sanitized[0]["started_at"] == shared_dt.isoformat()
+    assert sanitized[1]["started_at"] == shared_dt.isoformat()
+    assert sanitized[0]["tags"] == ["demo"]
+    assert sanitized[1]["tags"] == ["demo"]

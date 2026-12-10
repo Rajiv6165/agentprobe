@@ -40,6 +40,18 @@ class BaseMatcher(ABC):
     def get_unconsumed(self) -> list[Interaction]:
         """Return all interactions that were never consumed during replay."""
 
+    def consume_recorded_children(self, parent_index: int) -> int:
+        """Mark child interactions whose recorded parent short-circuited as consumed."""
+        return 0
+
+    def consume_override_slot(self, kind: str, name: str) -> bool:
+        """Consume the earliest matching unconsumed recorded slot when an override executes."""
+        return False
+
+    def detect_out_of_order(self, matched: Interaction, actual_step_index: int) -> bool:
+        """Return True if a matched interaction executed out of its recorded order."""
+        return False
+
 
 class FingerprintMatcher(BaseMatcher):
     """Matches interactions by deterministic request fingerprint with per-fingerprint occurrence counters.
@@ -48,11 +60,14 @@ class FingerprintMatcher(BaseMatcher):
     calls match out of order safely.
     """
 
+    strategy_name: str = "fingerprint"
+
     def __init__(self, cassette: Cassette, policy: ReplayPolicy | None = None) -> None:
         self.cassette = cassette
         self.policy = policy
         self._lock = threading.Lock()
         self._consumed_indices: set[int] = set()
+        self._max_matched_index: int = -1
 
         # Group interactions by (kind, name, fingerprint) in recorded order
         self._by_key: dict[tuple[str, str, str], list[Interaction]] = {}
@@ -76,6 +91,12 @@ class FingerprintMatcher(BaseMatcher):
             candidates = self._by_key.get(key, [])
             current_idx = self._key_counters.get(key, 0)
 
+            while (
+                current_idx < len(candidates)
+                and candidates[current_idx].index in self._consumed_indices
+            ):
+                current_idx += 1
+
             if current_idx < len(candidates):
                 interaction = candidates[current_idx]
                 self._key_counters[key] = current_idx + 1
@@ -86,10 +107,55 @@ class FingerprintMatcher(BaseMatcher):
             nearest = self._find_nearest(kind, name)
             return None, nearest
 
+    def detect_out_of_order(self, matched: Interaction, actual_step_index: int) -> bool:
+        with self._lock:
+            # Check if an earlier eligible recorded interaction was skipped OR we went backwards
+            earlier_unconsumed = any(
+                i.index < matched.index
+                and i.index not in self._consumed_indices
+                and _is_recorded(i, self.policy)
+                and i.parent_index is None
+                for i in self.cassette.interactions
+            )
+            went_backwards = matched.index < self._max_matched_index
+            self._max_matched_index = max(self._max_matched_index, matched.index)
+            return earlier_unconsumed or went_backwards
+
+    def consume_recorded_children(self, parent_index: int) -> int:
+        with self._lock:
+            count = 0
+            to_check = [parent_index]
+            while to_check:
+                pid = to_check.pop(0)
+                for item in self.cassette.interactions:
+                    if (
+                        item.parent_index == pid
+                        and item.index not in self._consumed_indices
+                        and _is_recorded(item, self.policy)
+                    ):
+                        self._consumed_indices.add(item.index)
+                        count += 1
+                        to_check.append(item.index)
+            return count
+
+    def consume_override_slot(self, kind: str, name: str) -> bool:
+        with self._lock:
+            for item in self.cassette.interactions:
+                if (
+                    item.index not in self._consumed_indices
+                    and item.kind == kind
+                    and item.name == name
+                ):
+                    self._consumed_indices.add(item.index)
+                    return True
+            return False
+
     def _find_nearest(self, kind: str, name: str) -> Interaction | None:
         """Find the earliest unconsumed interaction matching same name or kind for diagnostic reporting."""
         unconsumed = [
-            i for i in self.cassette.interactions if i.index not in self._consumed_indices
+            i
+            for i in self.cassette.interactions
+            if i.index not in self._consumed_indices and _is_recorded(i, self.policy)
         ]
         # First preference: matching name and kind
         for u in unconsumed:
@@ -107,14 +173,14 @@ class FingerprintMatcher(BaseMatcher):
             return [
                 i
                 for i in self.cassette.interactions
-                if i.index not in self._consumed_indices
-                and _is_recorded(i, self.policy)
-                and (i.parent_index is None or i.parent_index not in self._consumed_indices)
+                if i.index not in self._consumed_indices and _is_recorded(i, self.policy)
             ]
 
 
 class SequentialMatcher(BaseMatcher):
     """Matches interactions strictly by index-based sequential ordering, raising on ordering differences."""
+
+    strategy_name: str = "sequential"
 
     def __init__(self, cassette: Cassette, policy: ReplayPolicy | None = None) -> None:
         self.cassette = cassette
@@ -123,22 +189,17 @@ class SequentialMatcher(BaseMatcher):
         self._consumed_indices: set[int] = set()
         self._cursor: int = 0
 
-        # Build sequence of expected interactions:
-        # Filter to interactions that are recorded under policy,
-        # and whose parent is not also recorded (parent mock satisfies child).
-        self._expected: list[Interaction] = []
-        for item in cassette.interactions:
-            if not _is_recorded(item, policy):
-                continue
-            if item.parent_index is not None:
-                parent_item = next(
-                    (p for p in cassette.interactions if p.index == item.parent_index),
-                    None,
-                )
-                if parent_item is not None and _is_recorded(parent_item, policy):
-                    # Parent is recorded/mocked, so child won't be called directly
-                    continue
-            self._expected.append(item)
+        # Build sequence of expected interactions governed by recorded policy
+        self._expected: list[Interaction] = [
+            item for item in cassette.interactions if _is_recorded(item, policy)
+        ]
+
+    def _advance_consumed_cursor(self) -> None:
+        while (
+            self._cursor < len(self._expected)
+            and self._expected[self._cursor].index in self._consumed_indices
+        ):
+            self._cursor += 1
 
     def match(
         self,
@@ -148,6 +209,7 @@ class SequentialMatcher(BaseMatcher):
         fingerprint: str,
     ) -> tuple[Interaction | None, Interaction | None]:
         with self._lock:
+            self._advance_consumed_cursor()
             if self._cursor < len(self._expected):
                 expected_interaction = self._expected[self._cursor]
                 # Check if actual invocation matches the next expected interaction
@@ -165,13 +227,47 @@ class SequentialMatcher(BaseMatcher):
 
             # If all expected interactions are already consumed, any new call is a miss
             unconsumed = [
-                i for i in self.cassette.interactions if i.index not in self._consumed_indices
+                i
+                for i in self.cassette.interactions
+                if i.index not in self._consumed_indices and _is_recorded(i, self.policy)
             ]
             nearest = unconsumed[0] if unconsumed else None
             return None, nearest
 
+    def consume_recorded_children(self, parent_index: int) -> int:
+        with self._lock:
+            count = 0
+            to_check = [parent_index]
+            while to_check:
+                pid = to_check.pop(0)
+                for item in self.cassette.interactions:
+                    if (
+                        item.parent_index == pid
+                        and item.index not in self._consumed_indices
+                        and _is_recorded(item, self.policy)
+                    ):
+                        self._consumed_indices.add(item.index)
+                        count += 1
+                        to_check.append(item.index)
+            self._advance_consumed_cursor()
+            return count
+
+    def consume_override_slot(self, kind: str, name: str) -> bool:
+        with self._lock:
+            for item in self._expected:
+                if (
+                    item.index not in self._consumed_indices
+                    and item.kind == kind
+                    and item.name == name
+                ):
+                    self._consumed_indices.add(item.index)
+                    self._advance_consumed_cursor()
+                    return True
+            return False
+
     def get_unconsumed(self) -> list[Interaction]:
         with self._lock:
+            self._advance_consumed_cursor()
             return [
                 i for i in self._expected[self._cursor :] if i.index not in self._consumed_indices
             ]

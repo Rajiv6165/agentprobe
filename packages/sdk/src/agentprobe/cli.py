@@ -15,6 +15,13 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from agentprobe.cassette.models import Cassette
+from agentprobe.client import AgentProbeClient
+from agentprobe.diff import (
+    ComparisonVerdict,
+    DiffClassification,
+    compare,
+    diff,
+)
 from agentprobe.replay.engine import areplay, replay
 from agentprobe.replay.policy import ReplayPolicy
 from agentprobe.replay.result import ReplayMismatchError
@@ -46,6 +53,14 @@ class AnsiColor:
 
     def dim(self, text: str) -> str:
         return f"\033[2m{text}\033[0m" if self.enabled else text
+
+
+def _display_path(p: Path) -> str:
+    """Format a path relative to the current working directory (never leaking absolute home paths)."""
+    try:
+        return Path(os.path.relpath(p.resolve(), Path.cwd().resolve())).as_posix()
+    except ValueError:
+        return p.name
 
 
 def _get_color() -> AnsiColor:
@@ -98,7 +113,9 @@ def handle_cassette_pull(args: argparse.Namespace) -> int:
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(content, f, indent=2)
 
-    print(f"{color.green('✔')} Cassette successfully saved to {color.bold(str(output_path))}")
+    print(
+        f"{color.green('✔')} Cassette successfully saved to {color.bold(_display_path(output_path))}"
+    )
     print(f"  {color.dim('Name:')} {content.get('name')}")
     print(
         f"  {color.dim('Agent:')} {content.get('agent_name')} (v{content.get('agent_version', 'latest')})"
@@ -221,7 +238,8 @@ def handle_replay(args: argparse.Namespace) -> int:
 
     print(
         f"{color.bold('Starting Replay:')} {color.cyan(target)} "
-        f"with cassette {color.bold(cassette_path.name)} (policy: {policy_str})"
+        f"with cassette {color.bold(_display_path(cassette_path))} "
+        f"(policy: {policy_str}, matcher: {getattr(args, 'matcher', 'fingerprint')})"
     )
 
     matcher_type = getattr(args, "matcher", "fingerprint")
@@ -249,7 +267,12 @@ def handle_replay(args: argparse.Namespace) -> int:
         print()
         print(f"{color.red(color.bold('Divergence Report:'))}")
         div = e.divergence
-        print(f"  • Step {div.index} [{div.kind} '{div.name}'] (resolution: {div.resolution})")
+        lead = div.message or f"Step #{div.index} [{div.kind} '{div.name}']"
+        print(f"  • {lead} (resolution: {div.resolution})")
+        print(
+            f"    {color.dim('Fingerprints:')} expected={div.expected_fingerprint[:12] + '...' if div.expected_fingerprint else '<None>'} "
+            f"actual={div.actual_fingerprint[:12]}..."
+        )
         if div.diff:
             print(f"    {color.dim('Diff:')}")
             for line in div.diff.splitlines():
@@ -266,11 +289,14 @@ def handle_replay(args: argparse.Namespace) -> int:
         _error_exit(f"Replay execution failed with error: {e}", code=1)
 
     print()
-    print(f"{color.bold('Replay Results:')}")
+    print(f"{color.bold('Replay Results')} (matcher: {result.matcher_name}):")
     print(f"  {color.dim('Replayed Run ID:')}  {result.new_run_id}")
     print(f"  {color.dim('Matched Steps:')}    {color.green(str(result.matched_count))}")
     print(f"  {color.dim('Live Executions:')}  {result.live_count}")
     print(f"  {color.dim('Mocked Steps:')}     {result.mocked_count}")
+    print(
+        f"  {color.dim('Order Changes:')}    {color.yellow(str(len(result.order_changes))) if result.order_changes else '0'}"
+    )
     print(
         f"  {color.dim('Divergences:')}      {color.red(str(len(result.divergences))) if result.divergences else color.green('0')}"
     )
@@ -279,10 +305,20 @@ def handle_replay(args: argparse.Namespace) -> int:
     )
     print()
 
+    if result.order_changes:
+        print(f"{color.yellow(color.bold('ORDER CHANGE Report:'))}")
+        for oc in result.order_changes:
+            print(
+                f"  • ORDER CHANGE [{oc.kind} '{oc.name}']: recorded at step #{oc.recorded_index}, "
+                f"called at step #{oc.actual_index} (fp={oc.fingerprint[:12]}...)"
+            )
+        print()
+
     if result.divergences:
         print(f"{color.red(color.bold('Divergence Report:'))}")
         for div in result.divergences:
-            print(f"  • Step {div.index} [{div.kind} '{div.name}'] (resolution: {div.resolution})")
+            lead = div.message or f"Step #{div.index} [{div.kind} '{div.name}']"
+            print(f"  • {lead} (resolution: {div.resolution})")
             if div.diff:
                 print(f"    {color.dim('Diff:')}")
                 for line in div.diff.splitlines():
@@ -298,8 +334,178 @@ def handle_replay(args: argparse.Namespace) -> int:
         )
         return 1
 
+    if result.order_changes:
+        print(
+            f"{color.yellow('FAILED')}: Replay detected {len(result.order_changes)} ordering change(s)."
+        )
+        return 1
+
     print(f"{color.green('SUCCESS')}: Replay finished deterministically with 0 divergences.")
     return 0
+
+
+def _try_parse_uuid(value: str) -> str | None:
+    import uuid
+
+    try:
+        return str(uuid.UUID(value))
+    except Exception:
+        return None
+
+
+def _build_api_client(args: argparse.Namespace) -> AgentProbeClient:
+    endpoint = getattr(args, "endpoint", None) or os.getenv("AGENTPROBE_ENDPOINT")
+    api_key = getattr(args, "api_key", None) or os.getenv("AGENTPROBE_API_KEY")
+    return AgentProbeClient(endpoint=endpoint, api_key=api_key)
+
+
+def _should_fail_diff(classification: DiffClassification, fail_on: str) -> bool:
+    mode = fail_on.lower().strip()
+    if mode == "never":
+        return False
+    if mode == "changed":
+        return classification in (DiffClassification.CHANGED, DiffClassification.REGRESSION)
+    return classification == DiffClassification.REGRESSION
+
+
+def _should_fail_comparison(verdict: ComparisonVerdict, fail_on: str) -> bool:
+    mode = fail_on.lower().strip()
+    if mode == "never":
+        return False
+    if mode == "changed":
+        return verdict in (ComparisonVerdict.SIGNIFICANT_CHANGE, ComparisonVerdict.REGRESSION)
+    return verdict == ComparisonVerdict.REGRESSION
+
+
+def handle_diff(args: argparse.Namespace) -> int:
+    """Compare two agent runs, cassettes, or JSONL traces and output text/markdown/JSON."""
+    client = _build_api_client(args)
+    try:
+        result = diff(
+            args.baseline,
+            args.candidate,
+            policy=args.policy,
+            client=client if client.is_configured else None,
+        )
+    except Exception as exc:
+        _error_exit(f"Failed to compute diff: {exc}", code=2)
+
+    rendered = result.render(fmt=args.format, color=sys.stdout.isatty())
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        plain = result.render(fmt=args.format, color=False)
+        out_path.write_text(plain, encoding="utf-8")
+        print(f"Saved diff output to {_display_path(out_path)}")
+    else:
+        print(rendered)
+
+    if args.store:
+        endpoint = getattr(args, "endpoint", None) or os.getenv(
+            "AGENTPROBE_ENDPOINT", "http://localhost:8000"
+        )
+        store_client = AgentProbeClient(
+            endpoint=endpoint,
+            api_key=getattr(args, "api_key", None) or os.getenv("AGENTPROBE_API_KEY"),
+        )
+        run_a_uuid = _try_parse_uuid(args.baseline) or result.run_a.run_id
+        run_b_uuid = _try_parse_uuid(args.candidate) or result.run_b.run_id
+        if not (
+            run_a_uuid
+            and _try_parse_uuid(run_a_uuid)
+            and run_b_uuid
+            and _try_parse_uuid(run_b_uuid)
+        ):
+            store_client.close()
+            _error_exit("--store requires both inputs to reference persisted UUID run IDs.", code=2)
+        try:
+            pol_arg: Any = args.policy
+            if isinstance(pol_arg, str) and Path(pol_arg).exists():
+                from agentprobe.diff.policy import resolve_policy
+
+                pol_arg = resolve_policy(pol_arg).to_dict()
+            saved = store_client.post(
+                "/v1/diffs",
+                {"run_a_id": run_a_uuid, "run_b_id": run_b_uuid, "policy": pol_arg},
+            )
+            print(f"Stored Diff ID: {saved.get('id')}")
+        except Exception as exc:
+            _error_exit(f"Failed to store diff via API: {exc}", code=2)
+        finally:
+            store_client.close()
+
+    if client.is_configured:
+        client.close()
+
+    return 1 if _should_fail_diff(result.classification, args.fail_on) else 0
+
+
+def handle_compare(args: argparse.Namespace) -> int:
+    """Statistically compare two cohorts of runs/files (--a ... --b ...)."""
+    client = _build_api_client(args)
+    try:
+        result = compare(
+            args.group_a,
+            args.group_b,
+            policy=args.policy,
+            alpha=args.alpha,
+            seed=args.seed,
+            iterations=args.iterations,
+            client=client if client.is_configured else None,
+        )
+    except Exception as exc:
+        _error_exit(f"Failed to compare cohorts: {exc}", code=2)
+
+    rendered = result.render(fmt=args.format, color=sys.stdout.isatty())
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(result.render(fmt=args.format, color=False), encoding="utf-8")
+        print(f"Saved comparison output to {_display_path(out_path)}")
+    else:
+        print(rendered)
+
+    if args.store:
+        endpoint = getattr(args, "endpoint", None) or os.getenv(
+            "AGENTPROBE_ENDPOINT", "http://localhost:8000"
+        )
+        store_client = AgentProbeClient(
+            endpoint=endpoint,
+            api_key=getattr(args, "api_key", None) or os.getenv("AGENTPROBE_API_KEY"),
+        )
+        ids_a = [_try_parse_uuid(x) for x in args.group_a]
+        ids_b = [_try_parse_uuid(x) for x in args.group_b]
+        if any(i is None for i in ids_a + ids_b):
+            store_client.close()
+            _error_exit("--store requires --a and --b inputs to be persisted UUID run IDs.", code=2)
+        try:
+            pol_arg: Any = args.policy
+            if isinstance(pol_arg, str) and Path(pol_arg).exists():
+                from agentprobe.diff.policy import resolve_policy
+
+                pol_arg = resolve_policy(pol_arg).to_dict()
+            saved = store_client.post(
+                "/v1/comparisons",
+                {
+                    "name": getattr(args, "name", None) or "cli-comparison",
+                    "group_a_run_ids": ids_a,
+                    "group_b_run_ids": ids_b,
+                    "policy": pol_arg,
+                    "alpha": args.alpha,
+                    "iterations": args.iterations,
+                    "seed": args.seed,
+                },
+            )
+            print(f"Stored Comparison ID: {saved.get('id')}")
+        except Exception as exc:
+            _error_exit(f"Failed to store comparison via API: {exc}", code=2)
+        finally:
+            store_client.close()
+
+    if client.is_configured:
+        client.close()
+
+    return 1 if _should_fail_comparison(result.verdict, args.fail_on) else 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -350,6 +556,72 @@ def build_parser() -> argparse.ArgumentParser:
         help="Matching strategy: 'fingerprint' for content hashing (default), or 'sequential' for strict index-based ordering",
     )
 
+    # agentprobe diff <A> <B>
+    diff_parser = subparsers.add_parser("diff", help="Diff two runs, cassettes, or JSONL files")
+    diff_parser.add_argument("baseline", help="Baseline run ID, .cassette.json, or .jsonl path")
+    diff_parser.add_argument("candidate", help="Candidate run ID, .cassette.json, or .jsonl path")
+    diff_parser.add_argument(
+        "--policy", default="default", help="Policy preset name or JSON/TOML/YAML file"
+    )
+    diff_parser.add_argument(
+        "--format",
+        choices=["text", "json", "markdown"],
+        default="text",
+        help="Output format (default: text)",
+    )
+    diff_parser.add_argument("-o", "--output", help="Write rendered output to file")
+    diff_parser.add_argument(
+        "--fail-on",
+        choices=["regression", "changed", "never"],
+        default="regression",
+        help="Exit with code 1 when verdict matches threshold (default: regression)",
+    )
+    diff_parser.add_argument(
+        "--store", action="store_true", help="Persist diff to the AgentProbe API"
+    )
+    diff_parser.add_argument("--endpoint", help="AgentProbe API endpoint URL")
+    diff_parser.add_argument("--api-key", help="AgentProbe API authentication key")
+
+    # agentprobe compare --a ... --b ...
+    compare_parser = subparsers.add_parser(
+        "compare", help="Statistically compare two groups of runs or cassette/JSONL files"
+    )
+    compare_parser.add_argument(
+        "--a", dest="group_a", nargs="+", required=True, help="Baseline run IDs or trace files"
+    )
+    compare_parser.add_argument(
+        "--b", dest="group_b", nargs="+", required=True, help="Candidate run IDs or trace files"
+    )
+    compare_parser.add_argument("--policy", default="default", help="Policy preset name or file")
+    compare_parser.add_argument(
+        "--format",
+        choices=["text", "json", "markdown"],
+        default="text",
+        help="Output format (default: text)",
+    )
+    compare_parser.add_argument("-o", "--output", help="Write rendered output to file")
+    compare_parser.add_argument(
+        "--fail-on",
+        choices=["regression", "changed", "never"],
+        default="regression",
+        help="Exit with code 1 when verdict matches threshold (default: regression)",
+    )
+    compare_parser.add_argument(
+        "--alpha", type=float, default=0.05, help="Significance threshold (default: 0.05)"
+    )
+    compare_parser.add_argument(
+        "--seed", type=int, default=42, help="RNG seed for permutation test (default: 42)"
+    )
+    compare_parser.add_argument(
+        "--iterations", type=int, default=2000, help="Permutation iterations (default: 2000)"
+    )
+    compare_parser.add_argument("--name", help="Comparison name when storing to API")
+    compare_parser.add_argument(
+        "--store", action="store_true", help="Persist comparison to AgentProbe API"
+    )
+    compare_parser.add_argument("--endpoint", help="AgentProbe API endpoint URL")
+    compare_parser.add_argument("--api-key", help="AgentProbe API authentication key")
+
     return parser
 
 
@@ -367,6 +639,12 @@ def main() -> None:
             sys.exit(code)
     elif args.subcommand == "replay":
         code = handle_replay(args)
+        sys.exit(code)
+    elif args.subcommand == "diff":
+        code = handle_diff(args)
+        sys.exit(code)
+    elif args.subcommand == "compare":
+        code = handle_compare(args)
         sys.exit(code)
 
     sys.exit(0)

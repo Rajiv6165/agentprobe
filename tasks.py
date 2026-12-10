@@ -10,6 +10,8 @@ Usage:
     python tasks.py demo         Run customer support demo agent against API
     python tasks.py replay-demo  Run cassette replay regression demo
     python tasks.py test-demo    Run behavioral pytest suite for the demo agent
+    python tasks.py diff-demo    Run behavior diff & multi-run comparison demo
+    python tasks.py smoke        Run Docker Compose end-to-end smoke check
 """
 
 from __future__ import annotations
@@ -98,14 +100,22 @@ def task_test() -> int:
         api_plugins = []
 
     print("=== Running SDK Tests ===")
-    sdk_code = run_cmd([
-        "python", "-m", "coverage", "run",
-        "--source=packages/sdk/src/agentprobe",
-        "-m", "pytest",
-        *sdk_plugins,
-        "-o", "addopts=",
-        "packages/sdk/tests",
-    ], env=test_env or None)
+    sdk_code = run_cmd(
+        [
+            "python",
+            "-m",
+            "coverage",
+            "run",
+            "--source=packages/sdk/src/agentprobe",
+            "-m",
+            "pytest",
+            *sdk_plugins,
+            "-o",
+            "addopts=",
+            "packages/sdk/tests",
+        ],
+        env=test_env or None,
+    )
     if sdk_code != 0:
         return sdk_code
     cov_code = run_cmd(["python", "-m", "coverage", "report", "-m", "--fail-under=90"])
@@ -114,12 +124,20 @@ def task_test() -> int:
 
     print("\n=== Running API Tests ===")
     api_dir = ROOT_DIR / "services" / "api"
-    api_code = run_cmd([
-        "python", "-m", "pytest",
-        *api_plugins,
-        "tests",
-        "--cov=app", "--cov-report=term-missing", "--cov-fail-under=90"
-    ], cwd=api_dir, env=test_env or None)
+    api_code = run_cmd(
+        [
+            "python",
+            "-m",
+            "pytest",
+            *api_plugins,
+            "tests",
+            "--cov=app",
+            "--cov-report=term-missing",
+            "--cov-fail-under=90",
+        ],
+        cwd=api_dir,
+        env=test_env or None,
+    )
     return api_code
 
 
@@ -131,7 +149,9 @@ def task_lint() -> int:
         return code
 
     print("\n=== Checking Ruff Formatting ===")
-    code = run_cmd(["python", "-m", "ruff", "format", "--check", "packages/sdk", "services/api", "examples"])
+    code = run_cmd(
+        ["python", "-m", "ruff", "format", "--check", "packages/sdk", "services/api", "examples"]
+    )
     if code != 0:
         return code
 
@@ -140,18 +160,21 @@ def task_lint() -> int:
     if code != 0:
         return code
 
-    print("\n=== Checking Cassette JSON Schema Drift ===")
-    code = run_cmd([
-        "python", "-c",
-        (
-            "import json, sys; sys.path.insert(0, 'packages/sdk/src'); "
-            "from agentprobe.cassette.models import Cassette; "
-            "disk_schema = json.loads(open('docs/cassette.schema.json', 'r', encoding='utf-8').read()); "
-            "current_schema = Cassette.model_json_schema(); "
-            "assert disk_schema == current_schema, 'docs/cassette.schema.json has drifted from Cassette.model_json_schema()'; "
-            "print('✔ Cassette JSON schema matches model')"
-        )
-    ])
+    print("\n=== Checking Cassette & Diff JSON Schema Drift ===")
+    code = run_cmd(
+        [
+            "python",
+            "-c",
+            (
+                "import json, sys; sys.path.insert(0, 'packages/sdk/src'); "
+                "from agentprobe.cassette.models import Cassette; "
+                "from agentprobe.diff.models import DiffResult; "
+                "assert json.loads(open('docs/cassette.schema.json', 'r', encoding='utf-8').read()) == Cassette.model_json_schema(), 'docs/cassette.schema.json drifted'; "
+                "assert json.loads(open('docs/diff.schema.json', 'r', encoding='utf-8').read()) == DiffResult.model_json_schema(), 'docs/diff.schema.json drifted'; "
+                "print('✔ Cassette & Diff JSON schemas match models')"
+            ),
+        ]
+    )
     return code
 
 
@@ -169,6 +192,16 @@ def task_demo() -> int:
 def task_replay_demo() -> int:
     """Execute replay regression demo."""
     return run_cmd(["python", "examples/demo_agent/replay_demo.py"])
+
+
+def task_diff_demo() -> int:
+    """Execute Phase 4 single-run diff & multi-run statistical comparison demo."""
+    return run_cmd(["python", "examples/demo_agent/diff_demo.py"])
+
+
+def task_smoke() -> int:
+    """Run full Docker Compose build/health/ingest/tree/suite smoke test."""
+    return run_cmd(["python", "scripts/docker_smoke.py"])
 
 
 def task_test_demo(variant: str = "v1", extra_args: list[str] | None = None) -> int:
@@ -201,7 +234,18 @@ def main() -> None:
     )
     parser.add_argument(
         "task",
-        choices=["up", "down", "test", "lint", "migrate", "demo", "replay-demo", "test-demo"],
+        choices=[
+            "up",
+            "down",
+            "test",
+            "lint",
+            "migrate",
+            "demo",
+            "replay-demo",
+            "test-demo",
+            "diff-demo",
+            "smoke",
+        ],
         help="Task to execute",
     )
     parser.add_argument(
@@ -223,6 +267,8 @@ def main() -> None:
         "migrate": task_migrate,
         "demo": task_demo,
         "replay-demo": task_replay_demo,
+        "diff-demo": task_diff_demo,
+        "smoke": task_smoke,
     }
 
     exit_code = tasks_map[args.task]()

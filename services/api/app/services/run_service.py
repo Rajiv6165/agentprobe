@@ -7,7 +7,7 @@ import json
 import uuid
 from datetime import datetime
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, any_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -237,3 +237,28 @@ async def get_run_tree(db: AsyncSession, run_id: uuid.UUID) -> list[SpanTreeNode
             roots.append(node)
 
     return roots
+
+
+async def delete_run(db: AsyncSession, run_id: uuid.UUID) -> bool:
+    """Hard-delete a run and cascade-remove associated spans and run diffs."""
+    from app.models import Comparison
+
+    stmt = select(Run).where(Run.id == run_id)
+    run_row = (await db.execute(stmt)).scalar_one_or_none()
+    if run_row is None:
+        return False
+
+    # Also prune comparisons referencing the deleted run ID in their array columns
+    comp_stmt = select(Comparison).where(
+        or_(
+            any_(Comparison.group_a_run_ids) == run_id,
+            any_(Comparison.group_b_run_ids) == run_id,
+        )
+    )
+    stale_comps = list((await db.execute(comp_stmt)).scalars().all())
+    for comp in stale_comps:
+        await db.delete(comp)
+
+    await db.delete(run_row)
+    await db.commit()
+    return True

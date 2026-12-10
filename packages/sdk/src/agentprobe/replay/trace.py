@@ -44,13 +44,90 @@ def _extract_usage_metrics(span: Span) -> tuple[int, int, int, float]:
     return prompt, completion, total, cost
 
 
-def _summarize_value(val: Any, max_len: int = 44) -> str:
+def _is_client_like(val: Any) -> bool:
+    """Return True for client/self object references or angle-bracket object repr strings."""
+    if isinstance(val, str):
+        stripped = val.strip()
+        return stripped.startswith("<") and stripped.endswith(">") and " " not in stripped
+    return not isinstance(val, (type(None), bool, int, float, str, list, tuple, dict, set))
+
+
+def _extract_llm_messages(step: StepView) -> list[dict[str, Any]] | None:
+    """Locate a chat messages list inside normalized or raw LLM step inputs."""
+    candidates: list[Any] = []
+    if isinstance(step.args, dict):
+        candidates.append(step.args.get("messages"))
+        if isinstance(step.args.get("args"), list):
+            candidates.extend(step.args["args"])
+    if isinstance(step.raw_args, dict):
+        kw = step.raw_args.get("kwargs")
+        if isinstance(kw, dict):
+            candidates.append(kw.get("messages"))
+        pos = step.raw_args.get("args")
+        if isinstance(pos, list):
+            candidates.extend(pos)
+    for item in candidates:
+        if (
+            isinstance(item, list)
+            and item
+            and all(isinstance(m, dict) and ("role" in m or "content" in m) for m in item)
+        ):
+            return item
+    return None
+
+
+def _summarize_llm_args(step: StepView, max_len: int = 44) -> str:
+    """Summarize LLM steps cleanly as model + last message (truncated, role-prefixed)."""
+    model = step.metadata.get("model")
+    if (not model or model == "unknown_model") and isinstance(step.args, dict):
+        model = step.args.get("model")
+    model_str = str(model) if model and str(model) != "unknown_model" else ""
+
+    msgs = _extract_llm_messages(step)
+    msg_part = ""
+    if msgs:
+        last = msgs[-1]
+        role = str(last.get("role", "user")).strip().lower()
+        content = last.get("content")
+        if content is None and last.get("tool_calls"):
+            msg_part = f"{role}: <tool_calls>"
+        else:
+            clean = " ".join(str(content if content is not None else "").split())
+            msg_part = f"{role}: {clean}" if clean else f"{role}: -"
+
+    if model_str and msg_part:
+        summary = f"{model_str} | {msg_part}"
+    elif msg_part:
+        summary = msg_part
+    elif model_str:
+        summary = model_str
+    else:
+        summary = _summarize_value(step.args, max_len=max_len, filter_clients=True)
+
+    summary = summary.replace("\n", " ")
+    if len(summary) > max_len:
+        return summary[: max_len - 3] + "..."
+    return summary
+
+
+def _summarize_value(val: Any, max_len: int = 44, *, filter_clients: bool = True) -> str:
     """Render a compact one-line summary of call arguments for trace tables."""
     if val is None:
         return "-"
     if isinstance(val, dict):
         parts: list[str] = []
         for k, v in val.items():
+            if filter_clients and k in ("self", "llm", "client", "model_client"):
+                continue
+            if filter_clients and _is_client_like(v):
+                continue
+            if k == "args" and isinstance(v, list):
+                cleaned = [item for item in v if not (filter_clients and _is_client_like(item))]
+                if not cleaned:
+                    continue
+                v = cleaned
+            if k == "kwargs" and v == {}:
+                continue
             if k in ("tools", "tool_definitions") and isinstance(v, list):
                 parts.append(f"{k}=[{len(v)} items]")
             elif k == "messages" and isinstance(v, list):
@@ -60,7 +137,9 @@ def _summarize_value(val: Any, max_len: int = 44) -> str:
                 if len(v_repr) > 22:
                     v_repr = v_repr[:19] + "..."
                 parts.append(f"{k}={v_repr}")
-        summary = ", ".join(parts) if parts else "{}"
+        summary = ", ".join(parts) if parts else "-"
+    elif filter_clients and _is_client_like(val):
+        summary = "-"
     else:
         summary = repr(val)
 
@@ -68,6 +147,13 @@ def _summarize_value(val: Any, max_len: int = 44) -> str:
     if len(summary) > max_len:
         return summary[: max_len - 3] + "..."
     return summary
+
+
+def _summarize_step_args(step: StepView, max_len: int = 44) -> str:
+    """Render clean step argument summary tailored to step kind (LLM vs tool)."""
+    if step.kind == "llm":
+        return _summarize_llm_args(step, max_len=max_len)
+    return _summarize_value(step.args, max_len=max_len, filter_clients=True)
 
 
 class StepView:
@@ -463,7 +549,7 @@ class Trace:
             marker = ">>>" if step.index in highlights else "   "
             suffix = "  <--" if step.index in highlights else ""
             status = "ERR" if step.error is not None else "ok"
-            args_str = _summarize_value(step.args, max_len=44)
+            args_str = _summarize_step_args(step, max_len=44)
             name_disp = step.name if len(step.name) <= 22 else step.name[:19] + "..."
             lines.append(
                 f"{marker} {step.index:>3}  {step.kind.upper():<7}  {name_disp:<22}  "

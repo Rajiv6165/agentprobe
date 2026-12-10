@@ -162,8 +162,12 @@ def test_replay_divergence_error_mode() -> None:
         )
 
     err_msg = str(exc_info.value)
-    assert "AgentProbe Replay Divergence at step #1" in err_msg
-    assert "Expected fingerprint:" in err_msg
+    assert "At step #0, tool 'search' was called with different arguments" in err_msg
+    assert "Step #0 (tool: 'search')" in err_msg
+    assert (
+        f"Expected fingerprint: {cassette.interactions[0].request_fingerprint[:12]}..." in err_msg
+    )
+    assert cassette.interactions[0].request_fingerprint not in err_msg  # must stay truncated
     assert "actual_request" in err_msg
 
 
@@ -327,5 +331,120 @@ def test_sequential_matcher_and_trace_methods() -> None:
 
     # Test ReplayResult summary formatting
     summary = res.summary()
-    assert "AgentProbe Replay Summary" in summary
+    assert "AgentProbe Replay Summary (matcher: sequential)" in summary
     assert "Matched Steps:       2" in summary
+
+
+def test_replay_never_sleeps_on_large_recorded_durations() -> None:
+    import time
+
+    prev_tracer = ap.get_tracer()
+    ap.init(exporter="none")
+    try:
+
+        @ap.trace_tool(name="slow_tool")
+        def slow_tool(x: str) -> str:
+            return f"done:{x}"
+
+        @ap.trace_agent(name="slow_agent")
+        def run_slow(x: str) -> str:
+            return slow_tool(x)
+
+        _, cassette = Cassette.record(run_slow, "a")
+        for item in cassette.interactions:
+            item.recorded_duration_ms = 5000.0  # 5 seconds recorded
+
+        t0 = time.perf_counter()
+        res = ap.replay(run_slow, cassette, policy=ReplayPolicy.all_recorded())
+        elapsed = time.perf_counter() - t0
+        assert res.output == "done:a"
+        assert elapsed < 0.25  # never sleeps 5000ms!
+    finally:
+        ap._global_tracer = prev_tracer
+
+
+def test_replay_accounting_with_nested_capture() -> None:
+    @ap.trace_tool(name="notify")
+    def notify(msg: str) -> dict[str, str]:
+        uid = ap.capture("msg_id", lambda: "id_fixed")
+        return {"id": uid, "msg": msg}
+
+    @ap.trace_llm(name="plan")
+    def plan(text: str) -> str:
+        return f"planned:{text}"
+
+    @ap.trace_agent(name="capture_agent")
+    def run_cap(text: str) -> dict[str, str]:
+        p = plan(text)
+        return notify(p)
+
+    _, cassette = Cassette.record(run_cap, "hello")
+    assert (
+        len(cassette.interactions) == 3
+    )  # plan (llm), notify (tool), msg_id (capture parent=notify)
+
+    res_all = ap.replay(run_cap, cassette, policy=ReplayPolicy.all_recorded())
+    assert res_all.matched_count == 3
+    assert res_all.live_count == 0
+    assert res_all.mocked_count == 0
+    assert len(res_all.unconsumed) == 0
+    assert res_all.matched_count + res_all.live_count + res_all.mocked_count + len(
+        res_all.unconsumed
+    ) == len(cassette.interactions)
+
+    res_llm_live = ap.replay(run_cap, cassette, policy=ReplayPolicy.llm_live_tools_recorded())
+    assert res_llm_live.matched_count + res_llm_live.live_count + res_llm_live.mocked_count + len(
+        res_llm_live.unconsumed
+    ) == len(cassette.interactions)
+
+
+def test_replay_different_tool_divergence_and_order_change() -> None:
+    @ap.trace_tool(name="check_order")
+    def check_order(oid: str) -> str:
+        return f"checked:{oid}"
+
+    @ap.trace_tool(name="send_email")
+    def send_email(recipient: str) -> str:
+        return f"emailed:{recipient}"
+
+    @ap.trace_agent(name="order_agent")
+    def run_v1() -> tuple[str, str]:
+        return check_order("ORD-1"), send_email("a@b.com")
+
+    def run_v2_swapped() -> tuple[str, str]:
+        # Calls send_email BEFORE check_order
+        e = send_email("a@b.com")
+        c = check_order("ORD-1")
+        return c, e
+
+    _, cassette = Cassette.record(run_v1)
+
+    # Sequential matcher catches swapped tool with 0-based index, plain-English headline, and diff=None
+    with pytest.raises(ReplayMismatchError) as exc_info:
+        ap.replay(run_v2_swapped, cassette, matcher="sequential", on_miss="error")
+
+    div = exc_info.value.divergence
+    assert div.index == 0
+    assert div.expected_name == "check_order"
+    assert div.name == "send_email"
+    assert div.diff is None  # Different tools -> do not show noisy arg diff
+    msg = str(exc_info.value)
+    assert (
+        "At step #0, expected tool 'check_order' (recorded step #0), but agent called tool 'send_email'."
+        in msg
+    )
+    assert "Structured Request Diff" not in msg
+
+    # Fingerprint matcher matches both calls and reports structured ORDER CHANGE
+    res_fp = ap.replay(run_v2_swapped, cassette, matcher="fingerprint", on_miss="error")
+    assert not res_fp.has_divergence
+    assert res_fp.matcher_name == "fingerprint"
+    assert len(res_fp.order_changes) == 2
+    assert res_fp.order_changes[0].name == "send_email"
+    assert res_fp.order_changes[0].recorded_index == 1
+    assert res_fp.order_changes[0].actual_index == 0
+    assert res_fp.order_changes[1].name == "check_order"
+    assert res_fp.order_changes[1].recorded_index == 0
+    assert res_fp.order_changes[1].actual_index == 1
+    summary = res_fp.summary()
+    assert "ORDER CHANGE [tool] 'send_email' (recorded #1, actual #0)" in summary

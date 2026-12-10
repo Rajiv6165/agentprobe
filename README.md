@@ -2,15 +2,16 @@
 
 > **"Selenium for AI Agents"** — Deterministic testing, tracing, cassette recording, and regression detection framework for autonomous LLM agents.
 
-*Status: **Phase 3 of 8: Behavioral Assertions & Pytest Plugin (Work in progress)***
+*Status: **Phase 4 of 8: Behavior Diff Engine & Statistical Comparison (Work in progress)***
 
 ---
 
 ## What is AgentProbe?
 
-AgentProbe instruments autonomous AI agents to record every step, tool invocation, and LLM reasoning call, replay them deterministically, and assert on agent **behavior** inside ordinary `pytest` suites.
+AgentProbe instruments autonomous AI agents to record every step, tool invocation, and LLM reasoning call, replay them deterministically, diff behavioral shifts, and assert on agent **behavior** inside ordinary `pytest` suites.
 
-- **Behavioral Assertions (`ap.expect`)**: Verify tool calls, ordering invariants (`never_called_before`), deep argument matching (`ap.match.*`), step/token/cost budgets, JSON schemas, and baseline diffs with highlighted trace tables on failure.
+- **Behavior Diff & Multi-Run Comparison (`ap.diff`, `ap.compare`)**: Align execution steps (Needleman-Wunsch + reorder detection), pinpoint arg/result/LLM/output changes, enforce `DiffPolicy` rules, render PR Markdown comments, and run permutation tests + Cohen's `d` + transition JS divergence across stochastic cohorts.
+- **Behavioral Assertions (`ap.expect`)**: Verify tool calls, ordering invariants (`never_called_before`), deep argument matching (`ap.match.*`), step/token/cost budgets, JSON schemas, and policy-backed `no_regression_vs` diffs.
 - **Pytest Plugin (`pytest11`)**: `probe` and VCR-style `agent_cassette` fixtures, `@pytest.mark.agentprobe(budget=...)`, CI-safe `none` record mode, `pytest-xdist` parallel safety, and terminal/JSON/API suite reporting.
 - **Deterministic Recording & Replay**: Capture `.cassette.json` files and replay with all interactions frozen or run models live against recorded tools (`llm_live_tools_recorded`).
 - **Fail-Safe & Queryable Backend**: Monotonic latency tracking, cross-batch idempotent ingestion, and PostgreSQL REST API tracking runs, cassettes, and suite history.
@@ -45,9 +46,13 @@ python tasks.py test-demo --variant v2   # triggers safety violation with trace 
 # 2. Start PostgreSQL and FastAPI Ingest Service (Docker)
 python tasks.py up                       # or: make up
 
-# 3. Run the customer support demo agent (Phase 1) & replay demo (Phase 2)
+# 3. Run the customer support demo agent (Phase 1), replay demo (Phase 2), and diff demo (Phase 4)
 python tasks.py demo                     # or: make demo
 python tasks.py replay-demo              # or: make replay-demo
+python tasks.py diff-demo                # or: make diff-demo
+
+# 4. Run full Docker Compose end-to-end smoke verification
+python tasks.py smoke                    # or: make smoke
 ```
 
 Interactive services:
@@ -98,11 +103,47 @@ result = replay(
 ```
 
 For comprehensive guides, see:
+- [Behavior Diff Guide](docs/diff.md) & [Diff JSON Schema](docs/diff.schema.json)
+- [Multi-Run Statistical Comparison Guide](docs/comparison.md)
 - [Behavioral Assertion Reference](docs/assertions.md)
 - [Pytest Plugin Guide](docs/pytest-plugin.md)
 - [Deterministic Replay & Interception Guide](docs/replay.md)
 - [Cassette Format Specification](docs/cassette-format.md)
 - [Cassette JSON Schema](docs/cassette.schema.json)
+
+---
+
+## Behavior Diff & Statistical Comparison
+
+Compare two runs or two multi-run cohorts to catch behavioral regressions while ignoring benign variance:
+
+```bash
+python tasks.py diff-demo
+```
+
+```text
+==============================================================================================
+ AgentProbe Behavior Diff [REGRESSION]  support_v1 vs support_v2  (policy: support-safety)
+==============================================================================================
+
+Aligned Execution Steps:
+  Mk  Baseline (A)                              Candidate (B)
+  --------------------------------------------------------------------------------------
+  ~   #0 [LLM] generate_completion (user: ...   #0 [LLM] generate_completion (user: ...
+  ↕   #1 [TOOL] get_order_status (order_id...   -
+  ↕   #2 [LLM] generate_completion (tool: ...   -
+  =   #3 [TOOL] send_email (recipient='sup...   #1 [TOOL] send_email (recipient='sup...
+  ~   #4 [CAPT] generate_message_id             #2 [CAPT] generate_message_id
+  ↕   -                                         #3 [LLM] generate_completion (tool: ...
+  ↕   -                                         #4 [TOOL] get_order_status (order_id...
+  ~   #5 [LLM] generate_completion (tool: ...   #5 [LLM] generate_completion (tool: ...
+
+Policy Findings:
+  • [REGRESSION:ordering_constraint] Constraint 'get_order_status before send_email' violated: 'send_email' ran at B#1 BEFORE prerequisite 'get_order_status' at B#4.
+  • [WARNING:step_reordered] Reordered tool 'get_order_status': moved from A#1 to B#4
+```
+
+Cohort comparison (`N=20` stochastic `v1-noisy` vs `v2-noisy`) catches `ordering_constraint_rate` rising `0.0% -> 100.0% (p=0.0005)` and transition JS divergence `0.9562 bits`, while `v1-noisy` vs `v1-noisy` across different seeds reports `NO_SIGNIFICANT_CHANGE`.
 
 ---
 
@@ -119,6 +160,12 @@ agentprobe cassette inspect test.cassette.json
 
 # Replay an agent entrypoint against a cassette
 agentprobe replay my_agent:run_support_agent -c test.cassette.json --policy all_recorded
+
+# Diff two runs, cassettes, or traces (outputs text, Markdown PR comment, or JSON)
+agentprobe diff baseline.cassette.json candidate.cassette.json --policy default --format markdown
+
+# Statistically compare two multi-run cohorts
+agentprobe compare --a baseline/*.cassette.json --b candidate/*.cassette.json --seed 42
 ```
 
 ---

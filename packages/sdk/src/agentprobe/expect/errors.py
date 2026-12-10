@@ -30,15 +30,23 @@ class AssertionFailure:
         }
 
 
-def _format_failure_block(failure: AssertionFailure, number: int | None = None) -> str:
+def _format_failure_block(
+    failure: AssertionFailure,
+    number: int | None = None,
+    *,
+    include_message: bool = True,
+) -> str:
     prefix = f"[{number}] " if number is not None else ""
-    lines: list[str] = [f"{prefix}{failure.name}: {failure.message}"]
+    if include_message:
+        lines: list[str] = [f"{prefix}{failure.name}: {failure.message}"]
+    else:
+        lines = [f"  Assertion: {failure.name}"]
     if failure.expected is not None or failure.actual is not None:
-        lines.append(f"  Expected: {failure.expected!r}")
-        lines.append(f"  Actual:   {failure.actual!r}")
+        lines.append(f"  Expected:  {failure.expected!r}")
+        lines.append(f"  Actual:    {failure.actual!r}")
     if failure.step_indices:
         steps_str = ", ".join(str(i) for i in sorted(set(failure.step_indices)))
-        lines.append(f"  Steps:    [{steps_str}]")
+        lines.append(f"  Steps:     [{steps_str}]")
     if failure.details:
         lines.append("  Details:")
         for line in failure.details.splitlines():
@@ -50,7 +58,8 @@ class AgentAssertionError(AssertionError):
     """AssertionError subclass raised when one or more agent behavioral assertions fail.
 
     Carries structured `failures` metadata and formats expected vs actual values,
-    highlighted step indices, and the compact rendered trace table.
+    highlighted step indices, and the compact rendered trace table without repeating
+    the headline sentence.
     """
 
     def __init__(
@@ -69,11 +78,12 @@ class AgentAssertionError(AssertionError):
 
         if len(self.failures) == 1:
             header = f"AgentProbe Assertion Failed: {self.failures[0].message}"
-            body = _format_failure_block(self.failures[0])
+            body = _format_failure_block(self.failures[0], include_message=False)
         else:
             header = f"AgentProbe Soft Assertions Failed ({len(self.failures)} failures):"
             body = "\n\n".join(
-                _format_failure_block(f, number=idx + 1) for idx, f in enumerate(self.failures)
+                _format_failure_block(f, number=idx + 1, include_message=True)
+                for idx, f in enumerate(self.failures)
             )
 
         sections = [header, "", body]

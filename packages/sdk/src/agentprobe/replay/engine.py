@@ -137,6 +137,8 @@ def replay(
         mocked_count=session.mocked_count,
         redaction_warnings=session.redaction_warnings,
         new_run_id=replay_run.id,
+        matcher_name=session.matcher_name,
+        order_changes=list(session.order_changes),
     )
 
 
@@ -224,4 +226,6 @@ async def areplay(
         mocked_count=session.mocked_count,
         redaction_warnings=session.redaction_warnings,
         new_run_id=replay_run.id,
+        matcher_name=session.matcher_name,
+        order_changes=list(session.order_changes),
     )

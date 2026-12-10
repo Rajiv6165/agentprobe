@@ -318,3 +318,267 @@ def run_cli_agent(arg): return wrong_tool("arg")
     )
     code = handle_replay(args)
     assert code == 1
+
+
+def test_cli_diff_and_compare_exit_codes(tmp_path: Path) -> None:
+    cas_a = tmp_path / "a.cassette.json"
+    cas_b = tmp_path / "b.cassette.json"
+    pol_file = tmp_path / "pol.json"
+    pol_file.write_text(
+        json.dumps({"name": "safety", "ordering_constraints": ["get_order before send_email"]}),
+        encoding="utf-8",
+    )
+
+    Cassette(
+        name="a",
+        agent_name="bot",
+        interactions=[
+            Interaction(
+                index=0,
+                kind="tool",
+                name="get_order",
+                request={"id": "1"},
+                response="ok",
+                request_fingerprint="fp1",
+            ),
+            Interaction(
+                index=1,
+                kind="tool",
+                name="send_email",
+                request={"to": "x"},
+                response="sent",
+                request_fingerprint="fp2",
+            ),
+        ],
+        agent_output="done",
+    ).save(cas_a)
+
+    Cassette(
+        name="b",
+        agent_name="bot",
+        interactions=[
+            Interaction(
+                index=0,
+                kind="tool",
+                name="send_email",
+                request={"to": "x"},
+                response="sent",
+                request_fingerprint="fp2",
+            ),
+            Interaction(
+                index=1,
+                kind="tool",
+                name="get_order",
+                request={"id": "1"},
+                response="ok",
+                request_fingerprint="fp1",
+            ),
+        ],
+        agent_output="done",
+    ).save(cas_b)
+
+    # Identical diff -> exit 0
+    res_ok = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agentprobe.cli",
+            "diff",
+            str(cas_a),
+            str(cas_a),
+            "--format",
+            "json",
+        ],
+        env=_subprocess_env(tmp_path),
+        capture_output=True,
+        text=True,
+    )
+    assert res_ok.returncode == 0
+    assert json.loads(res_ok.stdout)["classification"] == "IDENTICAL"
+
+    # Regressed diff -> exit 1 under default --fail-on regression
+    out_md = tmp_path / "diff.md"
+    res_fail = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agentprobe.cli",
+            "diff",
+            str(cas_a),
+            str(cas_b),
+            "--policy",
+            str(pol_file),
+            "--format",
+            "markdown",
+            "--output",
+            str(out_md),
+        ],
+        env=_subprocess_env(tmp_path),
+        capture_output=True,
+        text=True,
+    )
+    assert res_fail.returncode == 1
+    assert out_md.exists()
+    assert "REGRESSION" in out_md.read_text(encoding="utf-8")
+
+    # --fail-on never -> exit 0 even on REGRESSION
+    res_never = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agentprobe.cli",
+            "diff",
+            str(cas_a),
+            str(cas_b),
+            "--policy",
+            str(pol_file),
+            "--fail-on",
+            "never",
+        ],
+        env=_subprocess_env(tmp_path),
+        capture_output=True,
+        text=True,
+    )
+    assert res_never.returncode == 0
+
+    # Missing file -> exit 2 usage/input error
+    res_err = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agentprobe.cli",
+            "diff",
+            str(cas_a),
+            str(tmp_path / "missing.json"),
+        ],
+        env=_subprocess_env(tmp_path),
+        capture_output=True,
+        text=True,
+    )
+    assert res_err.returncode == 2
+
+    # Compare CLI subprocess test (exit 1 on regression cohort vs exit 0 identical)
+    res_cmp_ok = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agentprobe.cli",
+            "compare",
+            "--a",
+            str(cas_a),
+            str(cas_a),
+            str(cas_a),
+            "--b",
+            str(cas_a),
+            str(cas_a),
+            str(cas_a),
+            "--format",
+            "json",
+        ],
+        env=_subprocess_env(tmp_path),
+        capture_output=True,
+        text=True,
+    )
+    assert res_cmp_ok.returncode == 0
+    assert json.loads(res_cmp_ok.stdout)["verdict"] == "NO_SIGNIFICANT_CHANGE"
+
+    res_cmp_fail = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agentprobe.cli",
+            "compare",
+            "--a",
+            str(cas_a),
+            str(cas_a),
+            str(cas_a),
+            "--b",
+            str(cas_b),
+            str(cas_b),
+            str(cas_b),
+            "--policy",
+            str(pol_file),
+        ],
+        env=_subprocess_env(tmp_path),
+        capture_output=True,
+        text=True,
+    )
+    assert res_cmp_fail.returncode == 1
+    assert "[REGRESSION]" in res_cmp_fail.stdout
+
+
+def test_cli_in_process_diff_and_compare_with_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    from agentprobe.cli import build_parser, handle_compare, handle_diff
+
+    cas_a = tmp_path / "a.cassette.json"
+    cas_b = tmp_path / "b.cassette.json"
+    _make_dummy_cassette(cas_a)
+    _make_dummy_cassette(cas_b)
+
+    posted: list[str] = []
+
+    def fake_post(self: object, path: str, payload: dict[str, object]) -> dict[str, object]:
+        posted.append(path)
+        return {"id": "00000000-0000-0000-0000-000000000999"}
+
+    monkeypatch.setattr("agentprobe.cli.AgentProbeClient.post", fake_post)
+    monkeypatch.setenv("AGENTPROBE_ENDPOINT", "http://localhost:8000")
+
+    run_a = "11111111-1111-1111-1111-111111111111"
+    run_b = "22222222-2222-2222-2222-222222222222"
+
+    # Mock client get() for UUID run lookup in normalize
+    def fake_get(self: object, path: str, params: dict[str, object] | None = None) -> object:
+        rid = path.split("/")[3]
+        if path.endswith("/spans"):
+            return []
+        return {
+            "id": rid,
+            "agent_name": "cli_agent",
+            "agent_version": "1.0",
+            "status": "success",
+            "started_at": "2026-03-01T10:00:00Z",
+            "ended_at": "2026-03-01T10:00:01Z",
+            "totals": {"total_tokens": 10, "cost": 0.001, "latency_ms": 5.0},
+        }
+
+    monkeypatch.setattr("agentprobe.cli.AgentProbeClient.get", fake_get)
+
+    parser = build_parser()
+    out_diff = tmp_path / "diff_out.txt"
+    diff_args = parser.parse_args(
+        ["diff", run_a, run_b, "--output", str(out_diff), "--store", "--fail-on", "changed"]
+    )
+    assert handle_diff(diff_args) == 0
+    assert out_diff.exists()
+    assert "/v1/diffs" in posted
+
+    out_cmp = tmp_path / "cmp_out.md"
+    cmp_args = parser.parse_args(
+        [
+            "compare",
+            "--a",
+            run_a,
+            run_a,
+            run_a,
+            "--b",
+            run_b,
+            run_b,
+            run_b,
+            "--format",
+            "markdown",
+            "--output",
+            str(out_cmp),
+            "--store",
+            "--fail-on",
+            "changed",
+        ]
+    )
+    assert handle_compare(cmp_args) == 0
+    assert out_cmp.exists()
+    assert "/v1/comparisons" in posted
+    assert isinstance(httpx.HTTPError("x"), Exception)

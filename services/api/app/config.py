@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     MAX_CASSETTE_SIZE_BYTES: int = Field(
         default=10 * 1024 * 1024, alias="AGENTPROBE_MAX_CASSETTE_SIZE_BYTES"
     )
+    MAX_DIFF_STEPS: int = Field(default=2000, alias="AGENTPROBE_MAX_DIFF_STEPS")
+    MAX_COMPARISON_GROUP_SIZE: int = Field(default=50, alias="AGENTPROBE_MAX_COMPARISON_GROUP_SIZE")
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod

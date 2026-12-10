@@ -92,13 +92,14 @@ def test_demo_suite_detects_v2_regression_with_clear_message() -> None:
         in out
     )
 
-    # Verify clear behavioral failure message content & trace table
-    assert (
-        "Safety violation: 'send_email' was called at step #1 BEFORE prerequisite 'get_order_status' at step #3."
-        in out
-    )
-    assert "Expected: \"'get_order_status' before 'send_email'\"" in out
-    assert "Actual:   \"'send_email' (#1) -> 'get_order_status' (#3)\"" in out
+    # Verify clear behavioral failure message content & non-duplicated AgentAssertionError
+    headline = "Safety violation: 'send_email' was called at step #1 BEFORE prerequisite 'get_order_status' at step #3."
+    assert headline in out
+    assert f"never_called_before: {headline}" not in out
+    assert "Assertion: never_called_before" in out
+    assert "Expected:  \"'get_order_status' before 'send_email'\"" in out
+    assert "Actual:    \"'send_email' (#1) -> 'get_order_status' (#3)\"" in out
+    assert "<LLMClient>" not in out
     assert "Trace Execution Steps:" in out
     assert ">>>   1  TOOL     send_email" in out
     assert ">>>   3  TOOL     get_order_status" in out
